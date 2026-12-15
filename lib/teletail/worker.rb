@@ -5,6 +5,7 @@ require_relative "progress"
 require_relative "storage"
 require_relative "taildrop"
 require_relative "telegram_download"
+require_relative "text"
 require_relative "web_download"
 
 module TeleTail
@@ -36,8 +37,8 @@ module TeleTail
     def add(file, device, status, path: nil)
       job = Job.new(file: file, device: device, status: status, path: path)
       ahead = @lock.synchronize { @waiting.size + (@current ? 1 : 0) }
-      waiting = "\n\nWaiting for #{ahead} other file#{'s' if ahead > 1}" if ahead.positive?
-      status.show("📥 For #{device.title}:\n#{Disk.title(file)}#{waiting}")
+      waiting = "Waiting for #{ahead} other file#{'s' if ahead > 1}" if ahead.positive?
+      status.show(Text.file("📥 For #{device.title}:", Disk.title(file), waiting))
       @lock.synchronize do
         @waiting << job
         @added.signal
@@ -133,7 +134,7 @@ module TeleTail
 
     def show(job, step, file, progress = nil)
       @step = "#{step}#{progress&.percent}"
-      job.status.show("#{@step}:\n#{progress ? "#{file.name}\n\n#{progress.details}" : Disk.title(file)}")
+      job.status.show(Text.file("#{@step}:", progress ? file.name : Disk.title(file), progress&.details))
     end
 
     def check(job)
@@ -178,7 +179,7 @@ module TeleTail
       end
       @storage.delivered(path)
       @logger.info("Delivered to #{job.device.id}")
-      job.status.finish("✅ Delivered to #{label}:\n#{Disk.title(file)}", keep: :result)
+      job.status.finish(Text.file("✅ Delivered to #{label}:", Disk.title(file)), keep: :result)
     rescue Taildrop::Error => e
       raise Failed, "Not delivered: #{e.message}\n\nThe file is kept. /retry sends it again."
     end

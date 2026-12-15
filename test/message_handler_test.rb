@@ -99,7 +99,7 @@ class MessageHandlerTest < Minitest::Test
     message = fields(1, text: "see https://x.test/a.zip.")
     @handler.handle(Telegram::Bot::Types::Message.new(message))
     name, options = @api.calls.last
-    assert_equal [:edit_message_text, "📥 a.zip (5.0 MB)\nWhere should it go?"], [name, options[:text]]
+    assert_equal [:edit_message_text, "📥 New file:\na.zip (5.0 MB)\n\nWhere should it go?"], [name, options[:text]]
     assert_equal 3, options[:reply_markup][:inline_keyboard].size
     @handler.handle(Telegram::Bot::Types::CallbackQuery.new(
                       id: "q", chat_instance: "c", data: "to:tv", message: fields(1, message_id: 50, reply_to_message: message),
@@ -177,11 +177,12 @@ class MessageHandlerTest < Minitest::Test
     path = keep("ab12cd34", "a.zip")
     @storage.delivered(path)
     command("/files")
-    assert_equal [["1️⃣ ✅ a.zip", "file:ab12cd34"]], buttons
-    assert_match(/\n\n1️⃣ ✅ a.zip \(1 B\)\z/, texts.last)
+    assert_equal [["1️⃣", "file:ab12cd34"]], buttons
+    assert_match(/\n\n1️⃣ ✅ a.zip \(1 B\)\n\nSelect a file with the numbers below\.\z/, texts.last)
     assert_equal [7], deleted
     refute @api.calls.first[1].key?(:reply_parameters)
     tap("file:ab12cd34", file: false)
+    assert_equal "📗 Kept file:\na.zip (1 B)\n\nWhere should it go?", texts.last
     assert_equal %w[send:ab12cd34:laptop send:ab12cd34:tv drop:ab12cd34], buttons.map(&:last)
     2.times { tap("send:ab12cd34:tv", file: false) }
     assert_equal [["a.zip", "tv", path]], @jobs
@@ -220,10 +221,10 @@ class MessageHandlerTest < Minitest::Test
     @worker.list = [[Job.new("11", file, tv), "⬇️ Downloading 42%"], [Job.new("22", file.with(name: "b"), tv), nil]]
     command("/queue")
     assert_equal "Current Queue\n\n1️⃣ ⬇️ Downloading 42%:\na.mkv (5 B)\n\n2️⃣ ⏳ Waiting:\nb (5 B)", texts.last
-    assert_equal ["1️⃣ 🛑 Cancel: a.mkv", "2️⃣ 🛑 Cancel: b"], buttons.map(&:first)
+    assert_equal ["1️⃣ 🛑 Cancel", "2️⃣ 🛑 Cancel"], buttons.map(&:first)
     assert_equal %w[ask:11 ask:22], buttons.map(&:last)
     tap("ask:22", file: false)
-    assert_equal "🛑 Cancel this one?\n\nb (5 B)\nFor TV", texts.last
+    assert_equal "🛑 Cancel this one?\nb (5 B)\n\nFor TV", texts.last
     assert_equal %w[stop:22 close], buttons.map(&:last)
     assert_nil @worker.cancelled
     tap("stop:22", file: false)
@@ -238,6 +239,7 @@ class MessageHandlerTest < Minitest::Test
     assert_operator texts.last.size, :<, 4096
     assert texts.last.end_with?("… and 5 more")
     assert_equal 15, buttons.size
+    assert_equal 8, @api.calls.reverse.find { |_, options| options[:reply_markup] }[1][:reply_markup][:inline_keyboard].size
     assert buttons[11][0].start_with?("1️⃣2️⃣ 🛑")
   end
 

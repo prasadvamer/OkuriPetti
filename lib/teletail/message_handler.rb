@@ -5,6 +5,7 @@ require_relative "link"
 require_relative "status_message"
 require_relative "storage"
 require_relative "taildrop"
+require_relative "text"
 require_relative "web_download"
 
 module TeleTail
@@ -100,9 +101,9 @@ module TeleTail
       files = @storage.all
       return reply(message, "No 📁 File is kept now.") if files.empty?
 
-      numbered(message, files, head: "📗 Kept files. Which one should I send?\n✅ already delivered  ❌ not yet") do |file|
-        icon = file.delivered ? "✅" : "❌"
-        ["#{icon} #{Disk.title(file)}", "#{icon} #{file.name}", "file:#{file.folder}"]
+      numbered(message, files, per_row: 5, head: "📗 Kept files\n✅ already delivered  ❌ not yet",
+                               tail: "Select a file with the numbers below.") do |file|
+        ["#{file.delivered ? '✅' : '❌'} #{Disk.title(file)}", "file:#{file.folder}"]
       end
     end
 
@@ -110,22 +111,23 @@ module TeleTail
       jobs = @worker.jobs
       return reply(message, "No 📁 File or 🔗 Link is waiting to be sent now.") if jobs.empty?
 
-      numbered(message, jobs, head: "Current Queue") do |job, step|
-        ["#{step || '⏳ Waiting'}:\n#{Disk.title(job.file)}", "🛑 Cancel: #{job.file.name}", "ask:#{job.id}"]
+      numbered(message, jobs, per_row: 2, head: "Current Queue", button: " 🛑 Cancel") do |job, step|
+        [Text.file("#{step || '⏳ Waiting'}:", Disk.title(job.file)), "ask:#{job.id}"]
       end
     end
 
-    # Telegram cuts long names in a button, and similar names then look the same. So the
-    # message has the full names, and each button has the number of its line.
-    # The block returns the line, the text of the button and its data.
-    def numbered(message, items, head:)
+    # The message has the full names, and each button only the number of its line. Telegram
+    # cuts and centers the text of a button, so names there are hard to read.
+    # The block returns the line and the data of the button.
+    def numbered(message, items, per_row:, head:, tail: nil, button: "")
       rows = items.first(LIST_LIMIT).each_with_index.map do |item, index|
-        line, text, data = yield item
+        line, data = yield item
         number = (index + 1).digits.reverse.map { |digit| "#{digit}\uFE0F\u20E3" }.join # 1️⃣
-        ["#{number} #{line}", [{ text: "#{number} #{text}", callback_data: data }]]
+        ["#{number} #{line}", { text: "#{number}#{button}", callback_data: data }]
       end
       more = "… and #{items.size - LIST_LIMIT} more" if items.size > LIST_LIMIT
-      menu(own_status(message), [head, *rows.map(&:first), more].compact.join("\n\n"), rows.map(&:last))
+      menu(own_status(message), [head, *rows.map(&:first), more, tail].compact.join("\n\n"),
+           rows.map(&:last).each_slice(per_row).to_a)
       forget(message)
     end
 
@@ -140,7 +142,7 @@ module TeleTail
     # Nothing stops before the user says yes. The button has the id of the job, so a late
     # tap can never stop another one.
     def confirm(status, job)
-      menu(status, "🛑 Cancel this one?\n\n#{Disk.title(job.file)}\nFor #{job.device.title}",
+      menu(status, Text.file("🛑 Cancel this one?", Disk.title(job.file), "For #{job.device.title}"),
            [[{ text: "🛑 Yes, cancel", callback_data: "stop:#{job.id}" }],
             [{ text: "🟢 No, keep it", callback_data: "close" }]])
     end
@@ -188,7 +190,7 @@ module TeleTail
 
     def choose(query, status, file)
       buttons = device_buttons("send:#{file.folder}:") << [{ text: "🗑 Delete this file", callback_data: "drop:#{file.folder}" }]
-      menu(status, "📗 #{Disk.title(file)}\nWhere should it go?", buttons)
+      menu(status, Text.file("📗 Kept file:", Disk.title(file), "Where should it go?"), buttons)
       answer(query)
     end
 
@@ -219,7 +221,7 @@ module TeleTail
     # and it still works after a restart of the bot.
     def ask(status, file)
       buttons = device_buttons(DEVICE) << [{ text: "🛑 Cancel", callback_data: CANCEL }]
-      status.show("📥 #{Disk.title(file)}\nWhere should it go?", buttons: buttons)
+      status.show(Text.file("📥 New file:", Disk.title(file), "Where should it go?"), buttons: buttons)
     end
 
     # Asks for the device only when the link leads to a file.
