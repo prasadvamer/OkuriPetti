@@ -16,6 +16,7 @@ module TeleTail
       /devices shows who is online.
     TEXT
     OLD_BUTTON = "This button is old. Send the file or link again.".freeze
+    INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
     CANCEL = "cancel".freeze
     DEVICE = "to:".freeze
 
@@ -96,7 +97,13 @@ module TeleTail
     end
 
     def device_list
-      @taildrop.online(@devices.all).map { |device, online| "#{device.label}: #{online ? 'online' : 'offline'}" }.join("\n\n")
+      groups = @taildrop.online(@devices.all).group_by { |device, _online| device.owner }
+      groups.map do |owner, devices|
+        lines = devices.map { |device, online| "#{device.label}: #{online ? 'online' : 'offline'}" }
+        next lines.map { |line| "• #{line}" }.join("\n\n") unless owner
+
+        "• #{owner}\n#{lines.map { |line| INDENT + line }.join("\n\n")}"
+      end.join("\n\n\n")
     end
 
     # Telegram refuses the answer when the tap is too old. That must not stop the job.

@@ -2,8 +2,10 @@
 # Each device becomes a button. A change works at once, without a restart.
 #   id:             short name, letters and digits
 #   label:          text on the button
+#   owner:          who the device belongs to, /devices groups by it (optional)
 #   tailscale_name: name on https://login.tailscale.com/admin/machines
 devices:
   - id: laptop
     label: 💻 My laptop
+    owner: Anu
     tailscale_name: my-laptop

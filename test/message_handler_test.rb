@@ -92,6 +92,21 @@ class MessageHandlerTest < Minitest::Test
     assert_equal [7, 50], deleted.map { |_name, options| options[:message_id] }
   end
 
+  def test_devices_by_owner
+    File.write(@yaml.path, <<~YAML)
+      devices:
+        - {id: old, label: Old, tailscale_name: old}
+        - {id: laptop, label: Laptop, tailscale_name: a, owner: Anu}
+        - {id: tv, label: TV, tailscale_name: b, owner: Binu}
+        - {id: phone, label: Phone, tailscale_name: c, owner: Anu}
+    YAML
+    @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/devices")))
+    expected = "• Anu\n  Laptop: online\n\n  Phone: offline\n\n\n• Binu\n  TV: offline\n\n\n• Old: offline"
+    assert_equal expected, @api.calls.last[1][:text].gsub(TeleTail::MessageHandler::INDENT, "  ")
+    send_document(1)
+    assert_equal %w[Laptop Phone TV Old], @api.calls.last[1][:reply_markup][:inline_keyboard].flatten.map { |button| button[:text] }.first(4)
+  end
+
   def test_start_removes_an_old_keyboard
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/start")))
     assert_equal [TeleTail::MessageHandler::HELP, { remove_keyboard: true }], @api.calls.last[1].values_at(:text, :reply_markup)
@@ -102,7 +117,7 @@ class MessageHandlerTest < Minitest::Test
 
   def test_devices
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/devices")))
-    assert_equal "Laptop: online\n\ntv: offline", @api.calls.last[1][:text]
+    assert_equal "• Laptop: online\n\n• tv: offline", @api.calls.last[1][:text]
   end
 
   def test_cancel

@@ -53,7 +53,7 @@ Open the link that it prints and log in with the same account as your devices. T
 
 ## Devices
 
-Each device in `devices.yaml` becomes a button. `tailscale_name` is the name on the Machines page. A change works at once.
+Each device in `devices.yaml` becomes a button. `tailscale_name` is the name on the Machines page. `owner` is optional: `/devices` and the buttons keep the devices of one owner together. A change works at once.
 
 ### Linux laptop
 
