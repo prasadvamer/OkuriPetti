@@ -58,7 +58,7 @@ handler = TeleTail::MessageHandler.new(api: bot.api, worker: worker, web: web, d
 
 begin
   logger.info("Connected as @#{bot.api.get_me.username}. Send the bot a file or a link!")
-  handler.remove_menu
+  handler.set_menu
   bot.listen { |message| handler.handle(message) }
 rescue Telegram::Bot::Exceptions::ResponseError => e
   abort "Telegram rejected BOT_TOKEN. Check it in .env." if [401, 404].include?(e.error_code.to_i)

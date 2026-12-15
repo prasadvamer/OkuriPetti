@@ -13,13 +13,13 @@ module TeleTail
   class MessageHandler
     UPDATES = %w[message callback_query].freeze
     HELP = "Send me any 📁 File or 🔗 Link".freeze
-    COMMANDS = [
-      "📗 /files sends a kept file to another device",
-      "⏳ /queue shows what is running and waiting",
-      "🛑 /cancel stops the running one",
-      "🔁 /retry tries the last failed one again",
-      "📱 /devices shows who is online"
-    ].freeze
+    # name => [icon, what it does]. For /start and for the menu.
+    COMMANDS = {
+      "files" => ["📗", "sends a file to a device"],
+      "status" => ["⏳", "shows current file status"],
+      "devices" => ["📱", "shows connected devices & status"],
+      "retry" => ["🔁", "tries the last failed one again"]
+    }.freeze
     OLD_BUTTON = "This button is old. Send the file or link again.".freeze
     FILE_GONE = "This file is not kept any more.".freeze
     ENDED = "This one has already ended.".freeze
@@ -31,7 +31,7 @@ module TeleTail
 
     # web: checks a link before we ask for the device.
     # background: runs a block in another thread. The tests run it at once.
-    # refresh: seconds between two updates of the /queue message.
+    # refresh: seconds between two updates of the /status message.
     def initialize(api:, worker:, web:, devices:, taildrop:, storage:, settings:, allowed_ids:, logger:,
                    background: ->(&work) { Thread.new(&work) }, refresh: 3)
       @api = api
@@ -48,14 +48,15 @@ module TeleTail
       @answered = {} # questions that already got their tap
       @checked = {} # links with their name, until the device is tapped
       @menus = {} # lists with buttons that go away when nobody taps
-      @menu_lock = Mutex.new # so that an update of /queue cannot replace what came after a tap
+      @menu_lock = Mutex.new # so that an update of /status cannot replace what came after a tap
     end
 
-    # This bot has no command menu. Another program may have set one for the same bot.
-    def remove_menu
-      @api.delete_my_commands
+    # The menu button next to the text field of Telegram.
+    def set_menu
+      entries = { "start" => ["👋", "shows all commands"], **COMMANDS }
+      @api.set_my_commands(commands: entries.map { |name, (icon, text)| { command: name, description: "#{icon} #{text.capitalize}" } })
     rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
-      @logger.warn("Could not remove the command menu (#{e.class})")
+      @logger.warn("Could not set the command menu (#{e.class})")
     end
 
     def handle(update)
@@ -89,8 +90,7 @@ module TeleTail
       case message.text.to_s[%r{\A/(\w+)}, 1]
       when "devices" then reply(message, device_list)
       when "files" then files(message)
-      when "queue" then queue(message)
-      when "cancel" then cancel(message)
+      when "status" then status(message)
       when "retry"
         status = own_status(message)
         @worker.retry_failed(status) ? forget(message) : reply(message, "No 📁 File or 🔗 Link to retry now.")
@@ -112,7 +112,7 @@ module TeleTail
       forget(message)
     end
 
-    def queue(message)
+    def status(message)
       list = queue_list
       return reply(message, "No 📁 File or 🔗 Link is waiting to be sent now.") unless list
 
@@ -132,7 +132,7 @@ module TeleTail
       end
     end
 
-    # Updates the /queue message until it goes away or shows something else.
+    # Updates the /status message until it goes away or shows something else.
     def keep_current(status)
       loop do
         sleep(@refresh)
@@ -159,14 +159,6 @@ module TeleTail
       end
       more = "… and #{items.size - LIST_LIMIT} more" if items.size > LIST_LIMIT
       [[head, *rows.map(&:first), more, tail].compact.join("\n\n"), rows.map(&:last).each_slice(per_row).to_a]
-    end
-
-    def cancel(message)
-      job, = @worker.jobs.first
-      return reply(message, "No 📁 File or 🔗 Link is being sent now.") unless job
-
-      confirm(own_status(message), job)
-      forget(message)
     end
 
     # Nothing stops before the user says yes. The button has the id of the job, so a late
@@ -306,7 +298,7 @@ module TeleTail
       answer(query, e.message)
     end
 
-    def help = [HELP, *COMMANDS].join(gap(:owners))
+    def help = [HELP, *COMMANDS.map { |name, (icon, text)| "#{icon} /#{name} #{text}" }].join(gap(:owners))
 
     # The line breaks between two points of a list.
     def gap(kind) = "\n" * (@settings.blank_lines(kind) + 1)

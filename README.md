@@ -34,13 +34,12 @@ The chat stays clean. Your message is deleted as soon as the job has ended, in w
 
 | Command | What it does |
 | --- | --- |
-| `/files` | Shows the files that are still on the home machine. Tap one to send it to another device, without a new download, or to delete it. |
-| `/queue` | Shows what is running and waiting. Each one has a cancel button. |
-| `/cancel` | Stops the running one, after you confirm. A file that was already downloaded completely stays in `/files`. |
+| `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. |
+| `/status` | Shows what is running and waiting, and stays current. Each one has a cancel button, which asks before it stops anything. A file that was already downloaded completely stays in `/files`. |
+| `/devices` | Shows the connected devices and their status. |
 | `/retry` | Tries the last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
-| `/devices` | Shows which devices are online. |
 
-The Telegram server cannot stop a download. After `/cancel` it goes on in the background, and then the bot deletes the file. A download from a link stops at once.
+The Telegram server cannot stop a download. After a cancel it goes on in the background, and then the bot deletes the file. A download from a link stops at once.
 
 ### Links
 

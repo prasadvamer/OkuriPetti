@@ -142,11 +142,19 @@ class MessageHandlerTest < Minitest::Test
     assert_equal ["Anu's Laptop", "Anu's Phone", "Binu's TV", "Old"], @api.calls.last[1][:reply_markup][:inline_keyboard].flatten.map { |button| button[:text] }.first(4)
   end
 
+  def test_menu
+    @handler.set_menu
+    name, options = @api.calls.last
+    assert_equal :set_my_commands, name
+    assert_equal %w[start files status devices retry], options[:commands].map { |entry| entry[:command] }
+    assert_equal "📗 Sends a file to a device", options[:commands][1][:description]
+  end
+
   def test_start_removes_an_old_keyboard
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/start")))
     text, markup = @api.calls.first[1].values_at(:text, :reply_markup)
     assert_equal({ remove_keyboard: true }, markup)
-    assert_includes text, "another device\n\n⏳ /queue"
+    assert_includes text, "to a device\n\n⏳ /status"
   end
 
   # Stands in for Taildrop#online.
@@ -214,12 +222,12 @@ class MessageHandlerTest < Minitest::Test
   Job = Struct.new(:id, :file, :device)
 
   def test_queue
-    command("/queue")
+    command("/status")
     assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.", texts.last
     file = TeleTail::IncomingFile.new(id: "x", name: "a.mkv", size: 5)
     tv = Struct.new(:title).new("TV")
     @worker.list = [[Job.new("11", file, tv), "⬇️ Downloading 42%"], [Job.new("22", file.with(name: "b"), tv), nil]]
-    command("/queue")
+    command("/status")
     assert_equal "Current Queue\n\n1️⃣ ⬇️ Downloading 42%:\na.mkv (5 B)\n\n2️⃣ ⏳ Waiting:\nb (5 B)", texts.last
     assert_equal ["1️⃣ 🛑 Cancel", "2️⃣ 🛑 Cancel"], buttons.map(&:first)
     assert_equal %w[ask:11 ask:22], buttons.map(&:last)
@@ -236,7 +244,7 @@ class MessageHandlerTest < Minitest::Test
     file = TeleTail::IncomingFile.new(id: "x", name: "a", size: 5)
     job = Job.new("11", file, Struct.new(:title).new("TV"))
     @worker.list = [[job, "📤 Sending to TV 0.10%"]]
-    command("/queue")
+    command("/status")
     @worker.list = [[job, "📤 Sending to TV 0.20%"]]
     wait_until { texts.last == "Current Queue\n\n1️⃣ 📤 Sending to TV 0.20%:\na (5 B)" }
     assert_equal :edit_message_text, @api.calls.last[0]
@@ -250,7 +258,7 @@ class MessageHandlerTest < Minitest::Test
 
   def test_the_queue_message_goes_away_when_all_is_done
     @worker.list = [[Job.new("11", TeleTail::IncomingFile.new(id: "x", name: "a", size: 5), nil), "x"]]
-    command("/queue")
+    command("/status")
     @worker.list = []
     wait_until { deleted.include?(50) }
   end
@@ -258,7 +266,7 @@ class MessageHandlerTest < Minitest::Test
   def test_a_long_queue_fits_into_one_message
     file = TeleTail::IncomingFile.new(id: "x", name: "n" * 200, size: 999_000_000)
     @worker.list = [[Job.new("ab12cd34", file, Struct.new(:title).new("Some long device name")), nil]] * 20
-    command("/queue")
+    command("/status")
     assert_operator texts.last.size, :<, 4096
     assert texts.last.end_with?("… and 5 more")
     assert_equal 15, buttons.size
@@ -266,19 +274,19 @@ class MessageHandlerTest < Minitest::Test
     assert buttons[11][0].start_with?("1️⃣2️⃣ 🛑")
   end
 
-  def test_cancel_and_retry_commands
-    command("/cancel")
-    assert_equal "No 📁 File or 🔗 Link is being sent now.", texts.last
+  def test_retry_command
     command("/retry")
     assert_equal "No 📁 File or 🔗 Link to retry now.", texts.last
-    @worker.list = [[Job.new("11", TeleTail::IncomingFile.new(id: "x", name: "a", size: 5), Struct.new(:title).new("TV")), "x"]]
-    command("/cancel")
-    assert_equal [["🛑 Yes, cancel", "stop:11"], ["🟢 No, keep it", "close"]], buttons
-    assert_nil @worker.cancelled
+    @worker.list = [[1, 2]]
     before = texts.size
     command("/retry")
     assert_equal before, texts.size # the job itself shows what happens
-    assert_equal [7] * 4, deleted
+    assert_equal [7] * 2, deleted
+  end
+
+  def test_yes_cancels
+    tap("stop:11", file: false)
+    assert_equal ["11"], @worker.cancelled
   end
 
   def test_old_buttons
