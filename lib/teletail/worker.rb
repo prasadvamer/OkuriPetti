@@ -45,11 +45,11 @@ module TeleTail
     # [[job, step], ...], the running one first. The step of a waiting job is nil.
     def jobs = @lock.synchronize { [*(@current && [[@current, @step]]), *@waiting.map { |job| [job, nil] }] }
 
-    # Without an id: the running job. Returns nil when there is no such job.
+    # Stops a running or waiting job. Returns nil when there is no such job.
     # The job itself tells the user how it ended.
-    def cancel(id = nil)
+    def cancel(id)
       job = @lock.synchronize do
-        if @current && (id.nil? || @current.id == id)
+        if @current&.id == id
           @thread.raise(Cancelled) unless @cancelled
           @cancelled = true
           return @current

@@ -21,11 +21,12 @@ module TeleTail
     ].freeze
     OLD_BUTTON = "This button is old. Send the file or link again.".freeze
     FILE_GONE = "This file is not kept any more.".freeze
+    ENDED = "This one has already ended.".freeze
     LIST_LIMIT = 30 # Telegram allows 100 buttons
     INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
     CANCEL = "cancel".freeze
     DEVICE = "to:".freeze
-    MENU = /\A(file|send|drop|stop|close)\b/
+    MENU = /\A(file|send|drop|ask|stop|close)\b/
 
     # web: checks a link before we ask for the device.
     # background: runs a block in another thread. The tests run it at once.
@@ -85,7 +86,7 @@ module TeleTail
       when "devices" then reply(message, device_list)
       when "files" then files(message)
       when "queue" then queue(message)
-      when "cancel" then @worker.cancel ? forget(message) : reply(message, "No 📁 File or 🔗 Link is being sent now.")
+      when "cancel" then cancel(message)
       when "retry"
         status = own_status(message)
         @worker.retry_failed(status) ? forget(message) : reply(message, "No 📁 File or 🔗 Link to retry now.")
@@ -111,14 +112,29 @@ module TeleTail
       return reply(message, "No 📁 File or 🔗 Link is waiting to be sent now.") if jobs.empty?
 
       lines = jobs.map { |job, step| "#{step || '⏳ Waiting'}: #{Disk.title(job.file)}\nFor #{job.device.label}" }
-      buttons = jobs.map { |job, _step| [{ text: "🛑 Cancel #{job.file.name}", callback_data: "stop:#{job.id}" }] }
+      buttons = jobs.map { |job, _step| [{ text: "🛑 Cancel #{job.file.name}", callback_data: "ask:#{job.id}" }] }
       menu(own_status(message), lines.join("\n\n"), buttons)
       forget(message)
     end
 
+    def cancel(message)
+      job, = @worker.jobs.first
+      return reply(message, "No 📁 File or 🔗 Link is being sent now.") unless job
+
+      confirm(own_status(message), job)
+      forget(message)
+    end
+
+    # Nothing stops before the user says yes. The button has the id of the job, so a late
+    # tap can never stop another one.
+    def confirm(status, job)
+      menu(status, "🛑 Cancel this one?\n\n#{Disk.title(job.file)}\nFor #{job.device.label}",
+           [[{ text: "🛑 Yes, cancel", callback_data: "stop:#{job.id}" }]], close: "🟢 No, keep it")
+    end
+
     # Shows a list with buttons, which goes away when nobody taps one.
-    def menu(status, text, buttons)
-      status.show(text, buttons: [*buttons, [{ text: "Close", callback_data: "close" }]])
+    def menu(status, text, buttons, close: "Close")
+      status.show(text, buttons: [*buttons, [{ text: close, callback_data: "close" }]])
       @menus[status.message_id] = status
       Thread.new do
         sleep(@settings.keep_seconds(:list))
@@ -144,8 +160,12 @@ module TeleTail
         @storage.delete(id)
         answer(query, "Deleted")
         close(status)
+      when "ask"
+        job, = @worker.jobs.find { |found, _step| found.id == id }
+        answer(query, job ? nil : ENDED)
+        job ? confirm(status, job) : close(status)
       when "stop"
-        answer(query, @worker.cancel(id) ? nil : "This one has already ended.")
+        answer(query, @worker.cancel(id) ? nil : ENDED)
         close(status)
       when "close"
         answer(query)

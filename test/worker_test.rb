@@ -123,11 +123,12 @@ class WorkerTest < Minitest::Test
       assert @worker.cancel(@worker.jobs[1][0].id)
       assert_equal "🛑 Cancelled", b.texts.last
       assert_nil @worker.cancel("unknown")
-      assert @worker.cancel
+      running = @worker.jobs[0][0].id
+      assert @worker.cancel(running)
       wait_until { a.texts.last == "🛑 Cancelled" && c.texts.last.start_with?("✅") }
       assert_equal 1, stopped
       wait_until { @worker.jobs.empty? }
-      assert_nil @worker.cancel
+      assert_nil @worker.cancel(running)
       assert_nil @worker.retry_failed(FakeStatus.new)
     end
   end
@@ -136,7 +137,7 @@ class WorkerTest < Minitest::Test
     start(send_file: ->(_path, _device) { sleep }) do
       status = add
       wait_until { @worker.jobs.first&.last.to_s.start_with?("📤") }
-      @worker.cancel
+      @worker.cancel(@worker.jobs[0][0].id)
       wait_until { status.texts.last == "🛑 Cancelled\n\nThe file is kept, see /files" }
       assert_equal 1, @storage.all.size
     end

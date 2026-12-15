@@ -30,7 +30,7 @@ class MessageHandlerTest < Minitest::Test
     worker.define_singleton_method(:status) { @status }
     worker.define_singleton_method(:jobs) { @list || [] }
     worker.define_singleton_method(:list=) { |list| @list = list }
-    worker.define_singleton_method(:cancel) { |id = nil| (@cancelled ||= []) << id; @list&.first }
+    worker.define_singleton_method(:cancel) { |id| (@cancelled ||= []) << id; @list&.first }
     worker.define_singleton_method(:cancelled) { @cancelled }
     worker.define_singleton_method(:retry_failed) { |status| (@status = status) && @list&.first }
     @worker = worker
@@ -219,7 +219,11 @@ class MessageHandlerTest < Minitest::Test
     @worker.list = [[Job.new("11", file, tv), "⬇️ Downloading 42%"], [Job.new("22", file.with(name: "b"), tv), nil]]
     command("/queue")
     assert_equal "⬇️ Downloading 42%: a.mkv (5 B)\nFor TV\n\n⏳ Waiting: b (5 B)\nFor TV", texts.last
-    assert_equal %w[stop:11 stop:22 close], buttons.map(&:last)
+    assert_equal %w[ask:11 ask:22 close], buttons.map(&:last)
+    tap("ask:22", file: false)
+    assert_equal "🛑 Cancel this one?\n\nb (5 B)\nFor TV", texts.last
+    assert_equal %w[stop:22 close], buttons.map(&:last)
+    assert_nil @worker.cancelled
     tap("stop:22", file: false)
     assert_equal ["22"], @worker.cancelled
     assert_includes deleted, 50
@@ -230,9 +234,11 @@ class MessageHandlerTest < Minitest::Test
     assert_equal "No 📁 File or 🔗 Link is being sent now.", texts.last
     command("/retry")
     assert_equal "No 📁 File or 🔗 Link to retry now.", texts.last
-    @worker.list = [[1, 2]]
-    before = texts.size
+    @worker.list = [[Job.new("11", TeleTail::IncomingFile.new(id: "x", name: "a", size: 5), Struct.new(:label).new("TV")), "x"]]
     command("/cancel")
+    assert_equal [["🛑 Yes, cancel", "stop:11"], ["🟢 No, keep it", "close"]], buttons
+    assert_nil @worker.cancelled
+    before = texts.size
     command("/retry")
     assert_equal before, texts.size # the job itself shows what happens
     assert_equal [7] * 4, deleted

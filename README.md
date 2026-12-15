@@ -36,7 +36,7 @@ The chat stays clean. Your message is deleted as soon as the job has ended, in w
 | --- | --- |
 | `/files` | Shows the files that are still on the home machine. Tap one to send it to another device, without a new download, or to delete it. |
 | `/queue` | Shows what is running and waiting. Each one has a cancel button. |
-| `/cancel` | Stops the running one. A file that was already downloaded completely stays in `/files`. |
+| `/cancel` | Stops the running one, after you confirm. A file that was already downloaded completely stays in `/files`. |
 | `/retry` | Tries the last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
 | `/devices` | Shows which devices are online. |
 
