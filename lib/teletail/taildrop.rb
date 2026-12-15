@@ -24,6 +24,7 @@ module TeleTail
 
       reason = peer["NoFileSharingReason"].to_s
       raise Error, "#{device.label} cannot receive files: #{reason}" unless reason.empty?
+      raise Error, "#{device.label} does not answer. Is it on, with Tailscale connected?" unless answers?(peer, tries: 3)
 
       peer
     end
@@ -31,7 +32,10 @@ module TeleTail
     # { device => true or false }
     def online(devices)
       all = peers
-      devices.to_h { |device| [device, find(all, device)&.fetch("Online", false) || false] }
+      devices.map do |device|
+        peer = find(all, device)
+        Thread.new { [device, peer ? peer["Online"] && answers?(peer) : false] }
+      end.to_h(&:value)
     end
 
     # Calls the block with the percentage.
@@ -49,6 +53,13 @@ module TeleTail
     end
 
     private
+
+    # "Online" stays true for some minutes after a device has gone. So we also ask the
+    # device itself, at the address where it receives files.
+    def answers?(peer, tries: 1)
+      _output, status = Open3.capture2e(@command, "ping", "--peerapi", "--c=#{tries}", "--timeout=5s", peer["TailscaleIPs"].first)
+      status.success?
+    end
 
     def peers
       output, error, status = Open3.capture3(@command, "status", "--json")

@@ -7,6 +7,7 @@ class TaildropTest < Minitest::Test
   PEERS = {
     a: { DNSName: "my-laptop.tail1.ts.net.", HostName: "other", Online: true, TailscaleIPs: ["100.1.1.1"], NoFileSharingReason: "" },
     b: { DNSName: "ipad.tail1.ts.net.", Online: false, TailscaleIPs: ["100.1.1.2"] },
+    d: { DNSName: "gone.tail1.ts.net.", Online: true, TailscaleIPs: ["100.1.1.4"] },
     c: { DNSName: "friend.tail1.ts.net.", Online: true, TailscaleIPs: ["100.1.1.3"], NoFileSharingReason: "owned by other user" }
   }.freeze
 
@@ -16,7 +17,7 @@ class TaildropTest < Minitest::Test
   def taildrop(copy: "true", state: "Running", **options)
     File.write(File.join(@dir, "status.json"), JSON.generate(BackendState: state, Peer: PEERS))
     command = File.join(@dir, "tailscale")
-    File.write(command, "#!/bin/sh\nif [ \"$1\" = status ]; then cat #{@dir}/status.json; exit; fi\necho \"$@\" > #{@dir}/args\n#{copy}\n")
+    File.write(command, "#!/bin/sh\nif [ \"$1\" = status ]; then cat #{@dir}/status.json; exit; fi\nif [ \"$1\" = ping ]; then [ \"$5\" != 100.1.1.4 ]; exit; fi\necho \"$@\" > #{@dir}/args\n#{copy}\n")
     File.chmod(0o755, command)
     TeleTail::Taildrop.new(command: command, **options)
   end
@@ -37,6 +38,7 @@ class TaildropTest < Minitest::Test
 
   def test_reasons
     assert_equal "Device is offline", failure("ipad")
+    assert_equal "Device does not answer. Is it on, with Tailscale connected?", failure("gone")
     assert_equal "Device (tv) is not in your Tailscale network", failure("tv")
     assert_equal "Device cannot receive files: owned by other user", failure("friend")
     assert_match "not logged in", failure(state: "NeedsLogin")
@@ -48,6 +50,6 @@ class TaildropTest < Minitest::Test
   end
 
   def test_online
-    assert_equal [true, false, false], taildrop.online(%w[my-laptop ipad tv].map { |name| device(name) }).values
+    assert_equal [true, false, false, false], taildrop.online(%w[my-laptop ipad tv gone].map { |name| device(name) }).values
   end
 end
