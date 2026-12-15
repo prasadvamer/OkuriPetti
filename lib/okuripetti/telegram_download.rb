@@ -3,7 +3,7 @@ require "json"
 require "net/http"
 require "securerandom"
 
-module TeleTail
+module OkuriPetti
   # Downloads a Telegram file with the local Bot API server and moves it to staging.
   #
   # getFile answers only when the whole file is on disk. Until then we look at the

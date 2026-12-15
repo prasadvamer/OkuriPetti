@@ -1,12 +1,12 @@
 require_relative "test_helper"
-require_relative "../lib/teletail/storage"
+require_relative "../lib/okuripetti/storage"
 
 class StorageTest < Minitest::Test
   def setup
     @dir = Dir.mktmpdir
     @staging = File.join(@dir, "staging")
     FileUtils.mkdir_p(@staging)
-    @storage = TeleTail::Storage.new(@staging, settings: NoWaiting, logger: SILENT, server_dirs: File.join(@dir, "1:secret", "*"))
+    @storage = OkuriPetti::Storage.new(@staging, settings: NoWaiting, logger: SILENT, server_dirs: File.join(@dir, "1:secret", "*"))
   end
 
   def teardown = FileUtils.rm_rf(@dir)
@@ -45,7 +45,7 @@ class StorageTest < Minitest::Test
     @storage.sweep
     assert_equal %w[documents/new td.binlog], Dir.glob("**/*", base: root).reject { |name| name == "documents" }.sort
     @hours = 0
-    TeleTail::Storage.new(@staging, settings: self, logger: SILENT, server_dirs: File.join(root, "*")).sweep
+    OkuriPetti::Storage.new(@staging, settings: self, logger: SILENT, server_dirs: File.join(root, "*")).sweep
     assert_equal %w[documents td.binlog], Dir.glob("**/*", base: root).sort
   end
 

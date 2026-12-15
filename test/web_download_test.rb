@@ -1,6 +1,6 @@
 require_relative "test_helper"
-require_relative "../lib/teletail/link"
-require_relative "../lib/teletail/web_download"
+require_relative "../lib/okuripetti/link"
+require_relative "../lib/okuripetti/web_download"
 
 # Runs against a small HTTP server that can also hang up in the middle of a file.
 class WebDownloadTest < Minitest::Test
@@ -49,9 +49,9 @@ class WebDownloadTest < Minitest::Test
     end
   end
 
-  def web(**options) = TeleTail::WebDownload.new(staging_dir: @dir, logger: SILENT, pause: 0, interval: 0, timeout: 2, **options)
-  def link(path = "/a.bin", size: nil) = TeleTail::Link.new(url: @base + path, name: "a.bin", size: size)
-  def error(&block) = assert_raises(TeleTail::WebDownload::Error, &block).message
+  def web(**options) = OkuriPetti::WebDownload.new(staging_dir: @dir, logger: SILENT, pause: 0, interval: 0, timeout: 2, **options)
+  def link(path = "/a.bin", size: nil) = OkuriPetti::Link.new(url: @base + path, name: "a.bin", size: size)
+  def error(&block) = assert_raises(OkuriPetti::WebDownload::Error, &block).message
 
   def test_downloads
     @answer = file_server

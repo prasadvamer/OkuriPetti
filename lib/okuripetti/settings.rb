@@ -1,6 +1,6 @@
 require "yaml"
 
-module TeleTail
+module OkuriPetti
   # The values from settings.yaml. The file is read again every time, so a change needs no
   # restart. A wrong value must not stop a job, so then we use the default.
   class Settings

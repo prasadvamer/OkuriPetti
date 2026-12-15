@@ -8,7 +8,7 @@ require_relative "taildrop"
 require_relative "text"
 require_relative "web_download"
 
-module TeleTail
+module OkuriPetti
   # Decides what to do with each Telegram message and each pressed button.
   class MessageHandler
     UPDATES = %w[message callback_query].freeze

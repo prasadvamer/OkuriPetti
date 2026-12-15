@@ -1,4 +1,6 @@
-# TeleTail
+# OkuriPetti
+
+The name is Japanese 送り (okuri, sending) and Malayalam പെട്ടി (petti, box).
 
 Give a file or a download link to a private Telegram bot and the file lands on one of your own devices. Files can be larger than 3 GB.
 
@@ -47,16 +49,16 @@ The link must lead to the file itself, not to a page with a download button, and
 
 ## Tailscale login
 
-Tailscale runs in its own container and joins your network as `teletail`. Nothing is installed on the home machine. While the bot is running, do this once:
+Tailscale runs in its own container and joins your network as `okuripetti`. Nothing is installed on the home machine. While the bot is running, do this once:
 
 ```bash
-docker compose exec tailscale tailscale up --hostname=teletail
+docker compose exec tailscale tailscale up --hostname=okuripetti
 ```
 
-Open the link that it prints and log in with the same account as your devices. The login stays in the Docker volume `teletail_ts-state`.
+Open the link that it prints and log in with the same account as your devices. The login stays in the Docker volume `okuripetti_ts-state`.
 
 - In the [admin console](https://login.tailscale.com/admin/settings/general), turn on **Send Files**.
-- On the [Machines page](https://login.tailscale.com/admin/machines), open the menu of `teletail` and choose **Disable key expiry**. Otherwise the login ends after some months.
+- On the [Machines page](https://login.tailscale.com/admin/machines), open the menu of `okuripetti` and choose **Disable key expiry**. Otherwise the login ends after some months.
 
 ## Devices
 
@@ -64,21 +66,21 @@ Each device in `devices.yaml` becomes a button. `tailscale_name` is the name on 
 
 ### Linux laptop
 
-Received files wait in Tailscale's inbox until something saves them. This service saves them to `~/TeleTail`. Run on the laptop, with `device-scripts/teletail-receive.service` copied to it:
+Received files wait in Tailscale's inbox until something saves them. This service saves them to `~/OkuriPetti`. Run on the laptop, with `device-scripts/okuripetti-receive.service` copied to it:
 
 ```bash
 sudo tailscale set --operator=$USER
 ```
 
 ```bash
-install -D -m 644 teletail-receive.service ~/.config/systemd/user/teletail-receive.service
+install -D -m 644 okuripetti-receive.service ~/.config/systemd/user/okuripetti-receive.service
 ```
 
 ```bash
-systemctl --user enable --now teletail-receive
+systemctl --user enable --now okuripetti-receive
 ```
 
-For another folder or a pen drive, change `%h/TeleTail` in the file.
+For another folder or a pen drive, change `%h/OkuriPetti` in the file.
 
 ### Windows and macOS
 

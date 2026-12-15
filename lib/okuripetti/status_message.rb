@@ -1,6 +1,6 @@
 require "telegram/bot"
 
-module TeleTail
+module OkuriPetti
   # One message in the chat that is edited while a job runs.
   class StatusMessage
     TRIES = 3

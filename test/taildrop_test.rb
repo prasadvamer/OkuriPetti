@@ -1,6 +1,6 @@
 require_relative "test_helper"
-require_relative "../lib/teletail/devices"
-require_relative "../lib/teletail/taildrop"
+require_relative "../lib/okuripetti/devices"
+require_relative "../lib/okuripetti/taildrop"
 
 # Runs against a small script that stands in for the tailscale command.
 class TaildropTest < Minitest::Test
@@ -19,13 +19,13 @@ class TaildropTest < Minitest::Test
     command = File.join(@dir, "tailscale")
     File.write(command, "#!/bin/sh\nif [ \"$1\" = status ]; then cat #{@dir}/status.json; exit; fi\nif [ \"$1\" = ping ]; then [ \"$5\" != 100.1.1.4 ]; exit; fi\nif [ \"$1\" = debug ]; then echo Connected.; #{events}; exit; fi\necho \"$@\" > #{@dir}/args\n#{copy}\n")
     File.chmod(0o755, command)
-    TeleTail::Taildrop.new(command: command, interval: 0, busy_pause: 0, **options)
+    OkuriPetti::Taildrop.new(command: command, interval: 0, busy_pause: 0, **options)
   end
 
-  def device(name) = TeleTail::Devices::Device.new(id: "d", label: "Device", tailscale_name: name)
+  def device(name) = OkuriPetti::Devices::Device.new(id: "d", label: "Device", tailscale_name: name)
 
   def failure(name = "my-laptop", **options)
-    assert_raises(TeleTail::Taildrop::Error) { taildrop(**options).send_file("/a b.mkv", device(name)) }.message
+    assert_raises(OkuriPetti::Taildrop::Error) { taildrop(**options).send_file("/a b.mkv", device(name)) }.message
   end
 
   # What "tailscale debug watch-ipn" prints.
@@ -56,7 +56,7 @@ class TaildropTest < Minitest::Test
   end
 
   def test_a_device_that_disappears_does_not_block_the_queue
-    error = assert_raises(TeleTail::Taildrop::Error) do
+    error = assert_raises(OkuriPetti::Taildrop::Error) do
       taildrop(copy: "exec sleep 60", events: "#{event(10)}sleep 60", stall_limit: 1).send_file("/[a] b.mkv", device("my-laptop"))
     end
     assert_equal "the device stopped answering at 5.00%", error.message

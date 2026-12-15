@@ -8,7 +8,7 @@ require_relative "telegram_download"
 require_relative "text"
 require_relative "web_download"
 
-module TeleTail
+module OkuriPetti
   # Runs the jobs one after the other.
   class Worker
     # Stops a running job from another thread. Not a StandardError, so that no download

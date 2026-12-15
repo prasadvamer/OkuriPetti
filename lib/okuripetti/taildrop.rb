@@ -2,7 +2,7 @@ require "json"
 require "open3"
 require "uri"
 
-module TeleTail
+module OkuriPetti
   # Sends files to a device with the tailscale command. It talks to the tailscale
   # container through a shared socket.
   class Taildrop

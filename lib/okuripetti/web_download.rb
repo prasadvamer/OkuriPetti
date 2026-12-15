@@ -4,7 +4,7 @@ require "securerandom"
 require "uri"
 require_relative "incoming_file"
 
-module TeleTail
+module OkuriPetti
   # Downloads a file from an HTTP(S) link to staging. After a lost connection it goes on
   # where it stopped, if the server can do that.
   class WebDownload
@@ -15,7 +15,7 @@ module TeleTail
     LOST = [Timeout::Error, SystemCallError, SocketError, IOError, OpenSSL::SSL::SSLError, Net::HTTPBadResponse, Net::ProtocolError].freeze
     REDIRECTS = 10
     HEADERS = {
-      "User-Agent" => "Mozilla/5.0 (compatible; TeleTail)",
+      "User-Agent" => "Mozilla/5.0 (compatible; OkuriPetti)",
       "Accept" => "*/*",
       "Accept-Encoding" => "identity" # the size and the position must be those of the file itself
     }.freeze

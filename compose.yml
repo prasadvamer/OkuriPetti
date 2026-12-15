@@ -1,4 +1,4 @@
-name: teletail
+name: okuripetti
 
 services:
   # Telegram's own Bot API server. In local mode it has no 20 MB download limit.
@@ -13,10 +13,10 @@ services:
       - ./data:/var/lib/telegram-bot-api
     restart: unless-stopped
 
-  # Joins your Tailscale network as "teletail". Log in once, see README.md.
+  # Joins your Tailscale network as "okuripetti". Log in once, see README.md.
   tailscale:
     image: tailscale/tailscale:stable
-    hostname: teletail
+    hostname: okuripetti
     # Userspace networking needs no special rights on the host.
     command: tailscaled --tun=userspace-networking --statedir=/var/lib/tailscale --socket=/var/run/tailscale/tailscaled.sock
     volumes:
@@ -26,7 +26,7 @@ services:
 
   bot:
     build: .
-    image: teletail-bot
+    image: okuripetti-bot
     init: true
     env_file: .env
     environment:

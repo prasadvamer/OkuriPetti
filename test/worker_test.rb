@@ -1,15 +1,15 @@
 require_relative "test_helper"
-require_relative "../lib/teletail/devices"
-require_relative "../lib/teletail/incoming_file"
-require_relative "../lib/teletail/worker"
+require_relative "../lib/okuripetti/devices"
+require_relative "../lib/okuripetti/incoming_file"
+require_relative "../lib/okuripetti/worker"
 
 class WorkerTest < Minitest::Test
-  FILE = TeleTail::IncomingFile.new(id: "x", name: "a.mkv", size: 3_000_000_000)
-  LAPTOP = TeleTail::Devices::Device.new(id: "laptop", label: "Laptop", tailscale_name: "my-laptop")
+  FILE = OkuriPetti::IncomingFile.new(id: "x", name: "a.mkv", size: 3_000_000_000)
+  LAPTOP = OkuriPetti::Devices::Device.new(id: "laptop", label: "Laptop", tailscale_name: "my-laptop")
 
   def setup
     @staging = Dir.mktmpdir
-    @storage = TeleTail::Storage.new(@staging, settings: NoWaiting, logger: SILENT)
+    @storage = OkuriPetti::Storage.new(@staging, settings: NoWaiting, logger: SILENT)
     @path = File.join(@staging, "ab12cd34", "a.mkv")
     FileUtils.mkdir_p(File.dirname(@path))
     File.write(@path, "x")
@@ -18,17 +18,17 @@ class WorkerTest < Minitest::Test
   def teardown = FileUtils.rm_rf(@staging)
 
   def worker(web: nil, download: ->(_file) { @path }, send_file: ->(_path, _device) {}, free: 10**12)
-    disk = TeleTail::Disk.new([])
+    disk = OkuriPetti::Disk.new([])
     disk.define_singleton_method(:free) { free }
     taildrop = Object.new
     taildrop.define_singleton_method(:send_file, &send_file)
-    TeleTail::Worker.new(download: download, web: web, disk: disk, taildrop: taildrop, storage: @storage, logger: SILENT)
+    OkuriPetti::Worker.new(download: download, web: web, disk: disk, taildrop: taildrop, storage: @storage, logger: SILENT)
   end
 
   def run_job(file: FILE, path: nil, **options)
     @status = status = FakeStatus.new
     @worker = worker(**options)
-    @worker.run(TeleTail::Worker::Job.new(file: file, device: LAPTOP, status: status, path: path))
+    @worker.run(OkuriPetti::Worker::Job.new(file: file, device: LAPTOP, status: status, path: path))
     status.texts
   end
 
@@ -54,19 +54,19 @@ class WorkerTest < Minitest::Test
   end
 
   def test_failed_download_tells_where_it_stopped_and_sends_nothing
-    texts = run_job(download: ->(_file, &progress) { progress.call(300_000_000); raise TeleTail::TelegramDownload::Error, "gone" },
+    texts = run_job(download: ->(_file, &progress) { progress.call(300_000_000); raise OkuriPetti::TelegramDownload::Error, "gone" },
                     send_file: ->(*) { flunk })
     assert_equal "❌ Download failed at 10.00%: gone", texts.last
   end
 
   def test_failed_delivery_keeps_the_file
-    texts = run_job(send_file: ->(*) { raise TeleTail::Taildrop::Error, "Laptop is offline" })
+    texts = run_job(send_file: ->(*) { raise OkuriPetti::Taildrop::Error, "Laptop is offline" })
     assert_equal "❌ Not delivered: Laptop is offline\n\nThe file is kept. /retry sends it again.", texts.last
     assert_equal [[@path, false]], @storage.all.map { |file| [file.path, file.delivered] }
     assert_equal :error, @status.keep
   end
 
-  LINK = TeleTail::Link.new(url: "https://x.test/a", name: "link", size: nil)
+  LINK = OkuriPetti::Link.new(url: "https://x.test/a", name: "link", size: nil)
 
   def test_link
     path = @path
@@ -80,7 +80,7 @@ class WorkerTest < Minitest::Test
 
   def test_bad_link
     web = Object.new
-    web.define_singleton_method(:check) { |_link| raise TeleTail::WebDownload::Error, "HTTP 404 Not Found" }
+    web.define_singleton_method(:check) { |_link| raise OkuriPetti::WebDownload::Error, "HTTP 404 Not Found" }
     assert_equal "❌ Link failed: HTTP 404 Not Found", run_job(file: LINK, web: web).last
   end
 
@@ -152,7 +152,7 @@ class WorkerTest < Minitest::Test
   def test_retry_sends_the_same_file_again
     downloads = 0
     online = false
-    send_file = ->(_path, _device) { raise TeleTail::Taildrop::Error, "offline" unless online }
+    send_file = ->(_path, _device) { raise OkuriPetti::Taildrop::Error, "offline" unless online }
     start(download: ->(_) { downloads += 1; @path }, send_file: send_file) do
       status = add
       wait_until { status.texts.last.start_with?("❌") && @worker.jobs.empty? }
@@ -166,7 +166,7 @@ class WorkerTest < Minitest::Test
 
   def test_retry_downloads_again_when_there_is_no_file
     works = false
-    start(download: ->(_) { works ? @path : raise(TeleTail::TelegramDownload::Error, "gone") }) do
+    start(download: ->(_) { works ? @path : raise(OkuriPetti::TelegramDownload::Error, "gone") }) do
       status = add
       wait_until { status.texts.last.start_with?("❌") && @worker.jobs.empty? }
       works = true
@@ -176,6 +176,6 @@ class WorkerTest < Minitest::Test
   end
 
   def test_real_disk
-    assert_operator TeleTail::Disk.new(["/", "/tmp"]).free, :>, 0
+    assert_operator OkuriPetti::Disk.new(["/", "/tmp"]).free, :>, 0
   end
 end

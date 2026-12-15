@@ -1,6 +1,6 @@
 require "yaml"
 
-module TeleTail
+module OkuriPetti
   # The devices from devices.yaml. The file is read again every time, so a change
   # needs no restart.
   class Devices

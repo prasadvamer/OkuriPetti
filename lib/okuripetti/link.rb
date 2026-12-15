@@ -1,6 +1,6 @@
 require "uri"
 
-module TeleTail
+module OkuriPetti
   # An HTTP(S) link to a file. The name and size are only known after WebDownload#check.
   # Until then it is called "link", because the bot must not repeat the address in the chat.
   Link = Data.define(:url, :name, :size) do

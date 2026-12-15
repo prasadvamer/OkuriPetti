@@ -1,4 +1,4 @@
-module TeleTail
+module OkuriPetti
   module Text
     # Every message about one file looks the same. The name has its own line, and an
     # instruction comes only after an empty line:

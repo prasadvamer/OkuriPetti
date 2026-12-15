@@ -1,6 +1,6 @@
 require "open3"
 
-module TeleTail
+module OkuriPetti
   # Checks the free space before a download.
   class Disk
     class NotEnoughSpace < StandardError; end

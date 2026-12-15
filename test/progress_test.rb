@@ -1,8 +1,8 @@
 require_relative "test_helper"
-require_relative "../lib/teletail/progress"
+require_relative "../lib/okuripetti/progress"
 
 class ProgressTest < Minitest::Test
-  def progress(size) = TeleTail::Progress.new(size, clock: -> { @now })
+  def progress(size) = OkuriPetti::Progress.new(size, clock: -> { @now })
 
   def test_percent_and_speed
     @now = 100.0

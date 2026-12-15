@@ -1,6 +1,6 @@
 require_relative "test_helper"
-require_relative "../lib/teletail/incoming_file"
-require_relative "../lib/teletail/telegram_download"
+require_relative "../lib/okuripetti/incoming_file"
+require_relative "../lib/okuripetti/telegram_download"
 
 # Runs against a small fake of the Bot API server in local mode.
 class TelegramDownloadTest < Minitest::Test
@@ -27,11 +27,11 @@ class TelegramDownloadTest < Minitest::Test
   end
 
   def download(**options)
-    TeleTail::TelegramDownload.new(token: TOKEN, api_url: "http://127.0.0.1:#{@server.config[:Port]}", server_dir: @dir,
+    OkuriPetti::TelegramDownload.new(token: TOKEN, api_url: "http://127.0.0.1:#{@server.config[:Port]}", server_dir: @dir,
                                    staging_dir: File.join(@dir, "staging"), logger: SILENT, interval: 0.05, **options)
   end
 
-  def file(size) = TeleTail::IncomingFile.new(id: "x", name: "movie.mkv", size: size)
+  def file(size) = OkuriPetti::IncomingFile.new(id: "x", name: "movie.mkv", size: size)
 
   def finished(size)
     path = File.join(@dir, TOKEN, "file_0.mkv")
@@ -66,18 +66,18 @@ class TelegramDownloadTest < Minitest::Test
 
   def test_telegram_refuses
     @answer = ->(_) { { ok: false, error_code: 400, description: "Bad Request: wrong file_id" } }
-    error = assert_raises(TeleTail::TelegramDownload::Error) { download.call(file(10)) }
+    error = assert_raises(OkuriPetti::TelegramDownload::Error) { download.call(file(10)) }
     assert_match "wrong file_id", error.message
   end
 
   def test_wrong_size
     @answer = ->(_) { finished(9) }
-    assert_raises(TeleTail::TelegramDownload::Error) { download.call(file(10)) }
+    assert_raises(OkuriPetti::TelegramDownload::Error) { download.call(file(10)) }
   end
 
   def test_gives_up_when_nothing_arrives
     @answer = ->(_) { sleep 1 }
-    error = assert_raises(TeleTail::TelegramDownload::Error) { download(stall_limit: 0.2).call(file(10)) }
+    error = assert_raises(OkuriPetti::TelegramDownload::Error) { download(stall_limit: 0.2).call(file(10)) }
     assert_match "no new data", error.message
   end
 
@@ -121,7 +121,7 @@ class TelegramDownloadTest < Minitest::Test
 
   def test_errors_do_not_show_the_token
     @answer = ->(_) { { ok: true, result: { file_path: File.join(@dir, TOKEN, "gone") } } }
-    error = assert_raises(TeleTail::TelegramDownload::Error) { download.call(file(10)) }
+    error = assert_raises(OkuriPetti::TelegramDownload::Error) { download.call(file(10)) }
     refute_match "secret", error.message
   end
 end

@@ -1,5 +1,5 @@
 require_relative "test_helper"
-require_relative "../lib/teletail/status_message"
+require_relative "../lib/okuripetti/status_message"
 
 class StatusMessageTest < Minitest::Test
   # Fails as often as there are errors, then works.
@@ -15,7 +15,7 @@ class StatusMessageTest < Minitest::Test
     end
   end
 
-  def finish(api) = TeleTail::StatusMessage.new(api: api, chat_id: 1, reply_to: 7, settings: NoWaiting, logger: SILENT, pause: 0).finish("done").join
+  def finish(api) = OkuriPetti::StatusMessage.new(api: api, chat_id: 1, reply_to: 7, settings: NoWaiting, logger: SILENT, pause: 0).finish("done").join
 
   def refusal(code)
     body = JSON.generate(ok: false, error_code: code, description: "x")
@@ -37,7 +37,7 @@ class StatusMessageTest < Minitest::Test
       raise error if text == "1"
     end
     api.define_singleton_method(:delete_message) { |**| nil }
-    status = TeleTail::StatusMessage.new(api: api, chat_id: 1, message_id: 5, settings: NoWaiting, logger: SILENT, pause: 0)
+    status = OkuriPetti::StatusMessage.new(api: api, chat_id: 1, message_id: 5, settings: NoWaiting, logger: SILENT, pause: 0)
     %w[1 2].each { |text| status.show(text) }
     status.finish("done")
     assert_equal %w[1 done], calls
@@ -49,7 +49,7 @@ class StatusMessageTest < Minitest::Test
   end
 
   def test_the_result_goes_after_the_users_message
-    TeleTail::StatusMessage.new(api: api, chat_id: 1, reply_to: 7, settings: NoWaiting, logger: SILENT).finish("done").join
+    OkuriPetti::StatusMessage.new(api: api, chat_id: 1, reply_to: 7, settings: NoWaiting, logger: SILENT).finish("done").join
     assert_equal [7, 50], @calls
   end
 end

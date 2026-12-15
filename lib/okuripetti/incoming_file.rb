@@ -1,4 +1,4 @@
-module TeleTail
+module OkuriPetti
   # The file inside a Telegram message.
   IncomingFile = Data.define(:id, :name, :size, :key) do
     # key: the same for the same file, also when it is sent again. The id can change.

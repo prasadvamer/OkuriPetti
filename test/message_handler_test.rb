@@ -1,5 +1,5 @@
 require_relative "test_helper"
-require_relative "../lib/teletail/message_handler"
+require_relative "../lib/okuripetti/message_handler"
 
 class MessageHandlerTest < Minitest::Test
   # Writes down every call to Telegram.
@@ -35,11 +35,11 @@ class MessageHandlerTest < Minitest::Test
     worker.define_singleton_method(:retry_failed) { |status| (@status = status) && @list&.first }
     @worker = worker
     @staging = Dir.mktmpdir
-    @storage = TeleTail::Storage.new(@staging, settings: NoWaiting, logger: SILENT)
+    @storage = OkuriPetti::Storage.new(@staging, settings: NoWaiting, logger: SILENT)
     @yaml = Tempfile.new("devices")
     @yaml.write("devices:\n  - {id: laptop, label: Laptop, tailscale_name: my-laptop}\n  - {id: tv, tailscale_name: tv}\n")
     @yaml.flush
-    @handler = TeleTail::MessageHandler.new(api: @api, worker: worker, web: self, background: ->(&work) { work.call }, devices: TeleTail::Devices.new(@yaml.path),
+    @handler = OkuriPetti::MessageHandler.new(api: @api, worker: worker, web: self, background: ->(&work) { work.call }, devices: OkuriPetti::Devices.new(@yaml.path),
                                             taildrop: self, storage: @storage, settings: self, allowed_ids: [1], logger: SILENT, refresh: 0.05)
   end
 
@@ -83,7 +83,7 @@ class MessageHandlerTest < Minitest::Test
 
   # Stands in for WebDownload#check.
   def check(link)
-    raise TeleTail::WebDownload::Error, "this is a web page, not a file" if link.url.end_with?("/page")
+    raise OkuriPetti::WebDownload::Error, "this is a web page, not a file" if link.url.end_with?("/page")
 
     link.with(name: "a.zip", size: 5_000_000)
   end
@@ -111,11 +111,11 @@ class MessageHandlerTest < Minitest::Test
   def test_links_in_a_text
     { "Get (https://x.test/a_(1).zip)" => "https://x.test/a_(1).zip", "(https://x.test/a)" => "https://x.test/a",
       "HTTP://x.test/സിനിമ.mkv ok" => "HTTP://x.test/സിനിമ.mkv" }.each do |text, url|
-      assert_equal url, TeleTail::Link.from_message(Telegram::Bot::Types::Message.new(fields(1, text: text))).url
+      assert_equal url, OkuriPetti::Link.from_message(Telegram::Bot::Types::Message.new(fields(1, text: text))).url
     end
     hidden = fields(1, text: "here", entities: [{ type: "text_link", offset: 0, length: 4, url: "https://x.test/b" }])
-    assert_equal "https://x.test/b", TeleTail::Link.from_message(Telegram::Bot::Types::Message.new(hidden)).url
-    assert_nil TeleTail::Link.from_message(Telegram::Bot::Types::Message.new(fields(1, text: "ftp://x hello")))
+    assert_equal "https://x.test/b", OkuriPetti::Link.from_message(Telegram::Bot::Types::Message.new(hidden)).url
+    assert_nil OkuriPetti::Link.from_message(Telegram::Bot::Types::Message.new(fields(1, text: "ftp://x hello")))
   end
 
   def test_clear_deletes_the_file_and_the_status
@@ -137,7 +137,7 @@ class MessageHandlerTest < Minitest::Test
     YAML
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/devices")))
     expected = "• Anu\n  Laptop: online\n  Phone: offline\n\n• Binu\n  TV: offline\n\n• Old: offline\n\n• Older: offline"
-    assert_equal expected, texts.last.gsub(TeleTail::MessageHandler::INDENT, "  ")
+    assert_equal expected, texts.last.gsub(OkuriPetti::MessageHandler::INDENT, "  ")
     send_document(1)
     assert_equal ["Anu's Laptop", "Anu's Phone", "Binu's TV", "Old"], @api.calls.last[1][:reply_markup][:inline_keyboard].flatten.map { |button| button[:text] }.first(4)
   end
@@ -203,7 +203,7 @@ class MessageHandlerTest < Minitest::Test
     tap("drop:ab12cd34", file: false)
     assert_empty @storage.all
     tap("file:ab12cd34", file: false)
-    assert_equal TeleTail::MessageHandler::FILE_GONE, texts.last
+    assert_equal OkuriPetti::MessageHandler::FILE_GONE, texts.last
     command("/files")
     assert_equal "No 📁 File is kept now.", texts.last
   end
@@ -224,7 +224,7 @@ class MessageHandlerTest < Minitest::Test
   def test_queue
     command("/status")
     assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.", texts.last
-    file = TeleTail::IncomingFile.new(id: "x", name: "a.mkv", size: 5)
+    file = OkuriPetti::IncomingFile.new(id: "x", name: "a.mkv", size: 5)
     tv = Struct.new(:title).new("TV")
     @worker.list = [[Job.new("11", file, tv), "⬇️ Downloading 42%"], [Job.new("22", file.with(name: "b"), tv), nil]]
     command("/status")
@@ -241,7 +241,7 @@ class MessageHandlerTest < Minitest::Test
   end
 
   def test_the_queue_message_stays_current
-    file = TeleTail::IncomingFile.new(id: "x", name: "a", size: 5)
+    file = OkuriPetti::IncomingFile.new(id: "x", name: "a", size: 5)
     job = Job.new("11", file, Struct.new(:title).new("TV"))
     @worker.list = [[job, "📤 Sending to TV 0.10%"]]
     command("/status")
@@ -257,14 +257,14 @@ class MessageHandlerTest < Minitest::Test
   end
 
   def test_the_queue_message_goes_away_when_all_is_done
-    @worker.list = [[Job.new("11", TeleTail::IncomingFile.new(id: "x", name: "a", size: 5), nil), "x"]]
+    @worker.list = [[Job.new("11", OkuriPetti::IncomingFile.new(id: "x", name: "a", size: 5), nil), "x"]]
     command("/status")
     @worker.list = []
     wait_until { deleted.include?(50) }
   end
 
   def test_a_long_queue_fits_into_one_message
-    file = TeleTail::IncomingFile.new(id: "x", name: "n" * 200, size: 999_000_000)
+    file = OkuriPetti::IncomingFile.new(id: "x", name: "n" * 200, size: 999_000_000)
     @worker.list = [[Job.new("ab12cd34", file, Struct.new(:title).new("Some long device name")), nil]] * 20
     command("/status")
     assert_operator texts.last.size, :<, 4096
@@ -293,7 +293,7 @@ class MessageHandlerTest < Minitest::Test
     tap("to:gone")
     tap("to:tv", file: false)
     assert_empty @jobs
-    assert_equal [TeleTail::MessageHandler::OLD_BUTTON] * 2, @api.calls.map { |_name, options| options[:text] }
+    assert_equal [OkuriPetti::MessageHandler::OLD_BUTTON] * 2, @api.calls.map { |_name, options| options[:text] }
   end
 
   def test_strangers_get_no_answer

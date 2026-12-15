@@ -1,6 +1,6 @@
 require "fileutils"
 
-module TeleTail
+module OkuriPetti
   # The downloaded files. Each one has its own folder in staging: <8 letters>/<name>.
   # They stay for some hours, so that they can be sent to another device or sent again.
   class Storage

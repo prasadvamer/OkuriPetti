@@ -1,6 +1,6 @@
 require_relative "disk"
 
-module TeleTail
+module OkuriPetti
   # How far a transfer is, and how fast. With two decimals and the speed the user sees that
   # a large file moves, also on a slow network.
   class Progress
