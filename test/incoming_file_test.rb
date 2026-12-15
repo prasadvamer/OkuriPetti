@@ -10,7 +10,7 @@ class IncomingFileTest < Minitest::Test
     file = TeleTail::IncomingFile.from_message(
       telegram(document: { file_id: "a", file_unique_id: "u", file_name: "movie.mkv", file_size: 5_000_000_000 })
     )
-    assert_equal ["a", "movie.mkv", 5_000_000_000], file.deconstruct_keys(nil).values
+    assert_equal ["a", "movie.mkv", 5_000_000_000, "u"], file.deconstruct_keys(nil).values
   end
 
   def test_photo_takes_the_largest_and_gets_a_name

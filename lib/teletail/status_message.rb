@@ -5,6 +5,8 @@ module TeleTail
   class StatusMessage
     TRIES = 3
 
+    attr_reader :message_id
+
     def initialize(api:, chat_id:, settings:, logger:, reply_to: nil, message_id: nil, pause: 3)
       @api = api
       @chat_id = chat_id
@@ -25,8 +27,8 @@ module TeleTail
       if @message_id
         @api.edit_message_text(message_id: @message_id, **options)
       else
-        sent = @api.send_message(**options,
-                                 reply_parameters: { message_id: @reply_to, allow_sending_without_reply: true })
+        options[:reply_parameters] = { message_id: @reply_to, allow_sending_without_reply: true } if @reply_to
+        sent = @api.send_message(**options)
         @message_id = sent.message_id
       end
       @text = text
@@ -52,9 +54,11 @@ module TeleTail
       delete(@reply_to)
       Thread.new do
         sleep(@settings.keep_seconds(keep))
-        delete(@message_id)
+        remove
       end
     end
+
+    def remove = delete(@message_id)
 
     private
 

@@ -46,15 +46,14 @@ module TeleTail
 
     # Returns the path of the staged file. Calls the block with the downloaded bytes.
     def call(link, &progress)
-      folder = File.join(@staging_dir, SecureRandom.hex(4))
+      id = SecureRandom.hex(4)
+      folder = File.join(@staging_dir, ".#{id}") # hidden until the file is complete
       FileUtils.mkdir_p(folder)
-      path = File.join(folder, link.name)
-      done = false
-      File.open(path, "wb") { |file| fill(file, link, &progress) }
-      done = true
-      path
+      File.open(File.join(folder, link.name), "wb") { |file| fill(file, link, &progress) }
+      File.rename(folder, File.join(@staging_dir, id))
+      File.join(@staging_dir, id, link.name)
     ensure
-      FileUtils.rm_rf(folder) unless done
+      FileUtils.rm_rf(folder) if folder
     end
 
     private

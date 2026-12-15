@@ -81,6 +81,44 @@ class TelegramDownloadTest < Minitest::Test
     assert_match "no new data", error.message
   end
 
+  # Starts a download that the user cancels in the middle.
+  def cancelled(download, file)
+    thread = Thread.new { download.call(file) }
+    thread.report_on_exception = false
+    wait_until { @calls.positive? && !Dir.empty?(@temp) }
+    sleep 0.1
+    thread.raise(Interrupt)
+    assert_raises(Interrupt) { thread.join }
+  end
+
+  def answer_when_released
+    @release = Queue.new
+    @answer = lambda do |_|
+      File.write(File.join(@temp, "7"), "a" * 50_000)
+      @release.pop
+      finished(10).tap { @made = true }
+    end
+  end
+
+  def test_the_file_of_a_cancelled_download_is_deleted
+    answer_when_released
+    cancelled(download, file(10))
+    @release << true
+    wait_until { @made }
+    wait_until { !File.exist?(File.join(@dir, TOKEN, "file_0.mkv")) }
+  end
+
+  def test_the_same_file_again_goes_on_with_the_cancelled_download
+    answer_when_released
+    source = download
+    cancelled(source, file(10))
+    @release << true
+    path = source.call(file(10).with(id: "other id", key: "x"))
+    sleep 0.1
+    assert_equal 10, File.size(path)
+    assert_equal 1, @calls
+  end
+
   def test_errors_do_not_show_the_token
     @answer = ->(_) { { ok: true, result: { file_path: File.join(@dir, TOKEN, "gone") } } }
     error = assert_raises(TeleTail::TelegramDownload::Error) { download.call(file(10)) }

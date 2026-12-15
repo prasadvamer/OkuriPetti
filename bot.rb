@@ -8,6 +8,7 @@ require "telegram/bot"
 require_relative "lib/teletail/devices"
 require_relative "lib/teletail/message_handler"
 require_relative "lib/teletail/settings"
+require_relative "lib/teletail/storage"
 require_relative "lib/teletail/taildrop"
 require_relative "lib/teletail/worker"
 
@@ -41,16 +42,19 @@ bot = Telegram::Bot::Client.new(token, url: api_url, allowed_updates: TeleTail::
 taildrop = TeleTail::Taildrop.new
 disk = TeleTail::Disk.new([staging_dir, __dir__])
 web = TeleTail::WebDownload.new(staging_dir: staging_dir, logger: logger, space_left: disk.method(:free))
+server_dirs = File.join(File.dirname(staging_dir), token, "*") # inside are documents, videos, temp and so on
+storage = TeleTail::Storage.new(staging_dir, settings: settings, server_dirs: server_dirs, logger: logger)
 worker = TeleTail::Worker.new(
   download: TeleTail::TelegramDownload.new(token: token, api_url: api_url, staging_dir: staging_dir, logger: logger),
   web: web,
   disk: disk,
   taildrop: taildrop,
+  storage: storage,
   logger: logger
 )
 worker.start
 handler = TeleTail::MessageHandler.new(api: bot.api, worker: worker, web: web, devices: devices, taildrop: taildrop,
-                                       settings: settings, allowed_ids: allowed_ids, logger: logger)
+                                       storage: storage, settings: settings, allowed_ids: allowed_ids, logger: logger)
 
 begin
   logger.info("Connected as @#{bot.api.get_me.username}. Send the bot a file or a link!")

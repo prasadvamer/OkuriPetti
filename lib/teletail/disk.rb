@@ -30,6 +30,9 @@ module TeleTail
       format(bytes < 10 ? "%.1f %s" : "%.0f %s", bytes, unit)
     end
 
+    # "a.zip (5.0 MB)"
+    def self.title(file) = [file.name, file.size && "(#{human(file.size)})"].compact.join(" ")
+
     private
 
     def free_at(path)

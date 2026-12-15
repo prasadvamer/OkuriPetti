@@ -9,9 +9,16 @@ require "webrick"
 
 SILENT = Logger.new(IO::NULL)
 
+# Waits for something that happens in another thread.
+def wait_until
+  200.times { (value = yield) ? (return value) : sleep(0.02) }
+  flunk "waited too long"
+end
+
 # Stands in for Settings.
 module NoWaiting
   def self.keep_seconds(_kind) = 0
+  def self.keep_hours(kind) = kind == :delivered ? 6 : 24
 end
 
 # Stands in for StatusMessage.

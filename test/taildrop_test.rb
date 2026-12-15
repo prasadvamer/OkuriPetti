@@ -50,6 +50,16 @@ class TaildropTest < Minitest::Test
     assert_equal "the device stopped answering at 5%", failure(copy: 'printf "5.0%% ETA -"; exec sleep 60', stall_limit: 1)
   end
 
+  def test_a_cancel_stops_the_command
+    sender = taildrop(copy: "echo $$ > #{@dir}/pid; exec sleep 60")
+    thread = Thread.new { sender.send_file("/a b.mkv", device("my-laptop")) }
+    thread.report_on_exception = false
+    pid = wait_until { File.exist?("#{@dir}/pid") && File.read("#{@dir}/pid")[/\d+/] }.to_i
+    thread.raise(Interrupt)
+    assert_raises(Interrupt) { thread.join }
+    assert_raises(Errno::ESRCH) { Process.kill(0, pid) }
+  end
+
   def test_online
     assert_equal [true, false, false, false], taildrop.online(%w[my-laptop ipad tv gone].map { |name| device(name) }).values
   end

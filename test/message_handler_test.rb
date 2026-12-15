@@ -23,18 +23,27 @@ class MessageHandlerTest < Minitest::Test
     @jobs = []
     jobs = @jobs
     worker = Object.new
-    worker.define_singleton_method(:add) do |file, device, status|
-      jobs << [file.name, device.id]
+    worker.define_singleton_method(:add) do |file, device, status, path: nil|
+      jobs << [file.name, device.id, *path]
       @status = status
     end
     worker.define_singleton_method(:status) { @status }
+    worker.define_singleton_method(:jobs) { @list || [] }
+    worker.define_singleton_method(:list=) { |list| @list = list }
+    worker.define_singleton_method(:cancel) { |id = nil| (@cancelled ||= []) << id; @list&.first }
+    worker.define_singleton_method(:cancelled) { @cancelled }
+    worker.define_singleton_method(:retry_failed) { |status| (@status = status) && @list&.first }
     @worker = worker
+    @staging = Dir.mktmpdir
+    @storage = TeleTail::Storage.new(@staging, settings: NoWaiting, logger: SILENT)
     @yaml = Tempfile.new("devices")
     @yaml.write("devices:\n  - {id: laptop, label: Laptop, tailscale_name: my-laptop}\n  - {id: tv, tailscale_name: tv}\n")
     @yaml.flush
     @handler = TeleTail::MessageHandler.new(api: @api, worker: worker, web: self, background: ->(&work) { work.call }, devices: TeleTail::Devices.new(@yaml.path),
-                                            taildrop: self, settings: self, allowed_ids: [1], logger: SILENT)
+                                            taildrop: self, storage: @storage, settings: self, allowed_ids: [1], logger: SILENT)
   end
+
+  def teardown = FileUtils.rm_rf(@staging)
 
   def fields(user, **more)
     { message_id: 7, date: 1, chat: { id: user, type: "private" }, from: { id: user, is_bot: false, first_name: "A" } }.merge(more)
@@ -93,10 +102,10 @@ class MessageHandlerTest < Minitest::Test
     assert_equal [:edit_message_text, "📥 a.zip (5.0 MB)\nWhere should it go?"], [name, options[:text]]
     assert_equal 3, options[:reply_markup][:inline_keyboard].size
     @handler.handle(Telegram::Bot::Types::CallbackQuery.new(
-                      id: "q", chat_instance: "c", data: "to:tv", message: fields(1, message_id: 51, reply_to_message: message),
+                      id: "q", chat_instance: "c", data: "to:tv", message: fields(1, message_id: 50, reply_to_message: message),
                       from: { id: 1, is_bot: false, first_name: "A" }
                     ))
-    assert_equal [["link", "tv"]], @jobs
+    assert_equal [["a.zip", "tv"]], @jobs
   end
 
   def test_links_in_a_text
@@ -135,7 +144,9 @@ class MessageHandlerTest < Minitest::Test
 
   def test_start_removes_an_old_keyboard
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/start")))
-    assert_equal [TeleTail::MessageHandler::HELP, { remove_keyboard: true }], @api.calls.first[1].values_at(:text, :reply_markup)
+    text, markup = @api.calls.first[1].values_at(:text, :reply_markup)
+    assert_equal({ remove_keyboard: true }, markup)
+    assert_includes text, "another device\n\n⏳ /queue"
   end
 
   # Stands in for Taildrop#online.
@@ -150,8 +161,81 @@ class MessageHandlerTest < Minitest::Test
   def test_cancel
     tap("cancel")
     assert_empty @jobs
-    assert_equal "✖️ Cancelled", texts.last
+    assert_equal "🛑 Cancelled", texts.last
     assert_equal [7], deleted
+  end
+
+  def command(text) = @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: text)))
+  def buttons = @api.calls.reverse.find { |_name, options| options[:reply_markup] }[1][:reply_markup][:inline_keyboard].flatten.map(&:values)
+
+  def keep(folder, name)
+    FileUtils.mkdir_p(File.join(@staging, folder))
+    File.join(@staging, folder, name).tap { |path| File.write(path, "x") }
+  end
+
+  def test_send_a_kept_file_to_another_device
+    path = keep("ab12cd34", "a.zip")
+    @storage.delivered(path)
+    command("/files")
+    assert_equal [["✅ a.zip (1 B)", "file:ab12cd34"], %w[Close close]], buttons
+    assert_equal [7], deleted
+    refute @api.calls.first[1].key?(:reply_parameters)
+    tap("file:ab12cd34", file: false)
+    assert_equal %w[send:ab12cd34:laptop send:ab12cd34:tv drop:ab12cd34 close], buttons.map(&:last)
+    2.times { tap("send:ab12cd34:tv", file: false) }
+    assert_equal [["a.zip", "tv", path]], @jobs
+  end
+
+  def test_delete_a_kept_file
+    keep("ab12cd34", "a.zip")
+    tap("drop:../../x", file: false)
+    assert_equal 1, @storage.all.size
+    tap("drop:ab12cd34", file: false)
+    assert_empty @storage.all
+    tap("file:ab12cd34", file: false)
+    assert_equal TeleTail::MessageHandler::FILE_GONE, texts.last
+    command("/files")
+    assert_equal "No 📁 File is kept now.", texts.last
+  end
+
+  def test_a_list_goes_away_but_not_after_a_choice
+    keep("ab12cd34", "a.zip")
+    @keep = 0.1
+    command("/files")
+    wait_until { deleted.include?(50) }
+    tap("file:ab12cd34", file: false)
+    tap("send:ab12cd34:tv", file: false)
+    sleep 0.3
+    assert_equal 1, deleted.count(50)
+  end
+
+  Job = Struct.new(:id, :file, :device)
+
+  def test_queue
+    command("/queue")
+    assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.", texts.last
+    file = TeleTail::IncomingFile.new(id: "x", name: "a.mkv", size: 5)
+    tv = Struct.new(:label).new("TV")
+    @worker.list = [[Job.new("11", file, tv), "⬇️ Downloading 42%"], [Job.new("22", file.with(name: "b"), tv), nil]]
+    command("/queue")
+    assert_equal "⬇️ Downloading 42%: a.mkv (5 B)\nFor TV\n\n⏳ Waiting: b (5 B)\nFor TV", texts.last
+    assert_equal %w[stop:11 stop:22 close], buttons.map(&:last)
+    tap("stop:22", file: false)
+    assert_equal ["22"], @worker.cancelled
+    assert_includes deleted, 50
+  end
+
+  def test_cancel_and_retry_commands
+    command("/cancel")
+    assert_equal "No 📁 File or 🔗 Link is being sent now.", texts.last
+    command("/retry")
+    assert_equal "No 📁 File or 🔗 Link to retry now.", texts.last
+    @worker.list = [[1, 2]]
+    before = texts.size
+    command("/cancel")
+    command("/retry")
+    assert_equal before, texts.size # the job itself shows what happens
+    assert_equal [7] * 4, deleted
   end
 
   def test_old_buttons

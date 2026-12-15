@@ -25,6 +25,8 @@ module TeleTail
       @interval = interval
       @read_timeout = read_timeout
       @stall_limit = stall_limit
+      @lock = Mutex.new
+      @abandoned = {} # key of the file => [the thread that asks for it, the names of its parts]
     end
 
     # Returns the path of the staged file. Calls the block with the downloaded bytes.
@@ -32,7 +34,7 @@ module TeleTail
       before = parts
       moved_at = clock
       bytes = 0
-      request = ask(file.id)
+      request = take_back(file) || ask(file.id)
       until request.join(@interval)
         now = downloaded(before)
         if now > bytes
@@ -45,7 +47,7 @@ module TeleTail
       end
       stage(request.value, file)
     ensure
-      request&.kill
+      abandon(file, request, before) if request&.alive?
     end
 
     private
@@ -59,6 +61,21 @@ module TeleTail
       thread.report_on_exception = false
       thread
     end
+
+    # The server cannot stop a download. So we let it end, and then delete the file.
+    def abandon(file, request, before)
+      @lock.synchronize { @abandoned[file.key] = [request, (parts.to_a - before.to_a).map(&:first)] }
+      Thread.new do
+        path = request.value
+        mine = @lock.synchronize { @abandoned.delete(file.key) if @abandoned[file.key]&.first.equal?(request) }
+        File.delete(path) if mine
+      rescue StandardError # there is no file
+        @lock.synchronize { @abandoned.delete(file.key) if @abandoned[file.key]&.first.equal?(request) }
+      end
+    end
+
+    # When the user sends the same file again, we go on with the download that still runs.
+    def take_back(file) = @lock.synchronize { @abandoned.delete(file.key) }&.first
 
     # Returns the path, or nil when we should ask again.
     def try_get_file(file_id)
@@ -80,9 +97,12 @@ module TeleTail
     end
 
     # The parts of a file arrive in any order, so its length says nothing. We count the
-    # blocks that are really on disk. Only one download runs at a time.
+    # blocks that are really on disk. Only one download runs at a time, and abandoned ones do not count.
     # before: the parts of older downloads, which do not change any more.
-    def downloaded(before) = (parts.to_a - before.to_a).map { |_name, (_time, bytes)| bytes }.max || 0
+    def downloaded(before)
+      others = @lock.synchronize { @abandoned.values.flat_map(&:last) }
+      (parts.except(*others).to_a - before.to_a).map { |_name, (_time, bytes)| bytes }.max || 0
+    end
 
     # { name => [time of the last change, bytes] }
     def parts

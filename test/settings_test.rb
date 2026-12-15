@@ -26,6 +26,15 @@ class SettingsTest < Minitest::Test
     end
   end
 
+  def test_hours
+    Tempfile.create("settings") do |file|
+      file.write("keep_delivered_hours: 0.5\n")
+      file.flush
+      settings = TeleTail::Settings.new(file.path, logger: SILENT)
+      assert_equal [0.5, 24], [settings.keep_hours(:delivered), settings.keep_hours(:failed)]
+    end
+  end
+
   def test_missing_file
     assert_equal 20, TeleTail::Settings.new("/nowhere", logger: SILENT).keep_seconds(:error)
   end

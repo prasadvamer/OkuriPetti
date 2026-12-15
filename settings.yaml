@@ -8,8 +8,20 @@ keep_error_seconds: 10
 # "Delivered", and the answers to /start and /devices
 keep_result_seconds: 20
 
-# Empty lines in the /devices list. Whole numbers only, Telegram has no half lines.
-# "owners" is the gap between two • points, also for devices without an owner.
+# The lists with buttons of /files and /queue, when nobody taps
+keep_list_seconds: 120
+
+# How long the downloaded files stay on the home machine, in hours. 0.5 is half an hour.
+
+# Delivered to a device. Until then /files can send it to another one.
+keep_delivered_hours: 6
+
+# Not delivered, or left over from a download that was stopped
+keep_failed_hours: 24
+
+# Empty lines in the lists. Whole numbers only, Telegram has no half lines.
+# "owners" is the gap between two • points, also for devices without an owner, and between
+# the commands in the answer to /start.
 # "devices" is the gap between the devices of one owner.
 blank_lines_between_owners: 1
 blank_lines_between_devices: 0

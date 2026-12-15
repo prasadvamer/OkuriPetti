@@ -1,6 +1,9 @@
 module TeleTail
   # The file inside a Telegram message.
-  IncomingFile = Data.define(:id, :name, :size) do
+  IncomingFile = Data.define(:id, :name, :size, :key) do
+    # key: the same for the same file, also when it is sent again. The id can change.
+    def initialize(id:, name:, size:, key: id) = super
+
     # Returns nil when the message has no file.
     def self.from_message(message)
       # An animation also comes as a document, with the same file.
@@ -10,7 +13,7 @@ module TeleTail
 
       name = media.file_name if media.respond_to?(:file_name)
       name = fallback_name(kind || :photo, media) if name.to_s.strip.empty?
-      new(id: media.file_id, name: safe_name(name), size: media.file_size)
+      new(id: media.file_id, name: safe_name(name), size: media.file_size, key: media.file_unique_id)
     end
 
     def self.fallback_name(kind, media)

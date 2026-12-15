@@ -3,6 +3,7 @@ require_relative "disk"
 require_relative "incoming_file"
 require_relative "link"
 require_relative "status_message"
+require_relative "storage"
 require_relative "taildrop"
 require_relative "web_download"
 
@@ -10,21 +11,25 @@ module TeleTail
   # Decides what to do with each Telegram message and each pressed button.
   class MessageHandler
     UPDATES = %w[message callback_query].freeze
-    HELP = <<~TEXT.freeze
-      Send me one of these and choose a device:
-      📎 a file of any size
-      🔗 a direct download link (https://...)
-
-      /devices shows who is online.
-    TEXT
+    HELP = "Send me any 📁 File or 🔗 Link".freeze
+    COMMANDS = [
+      "📗 /files sends a kept file to another device",
+      "⏳ /queue shows what is running and waiting",
+      "🛑 /cancel stops the running one",
+      "🔁 /retry tries the last failed one again",
+      "📱 /devices shows who is online"
+    ].freeze
     OLD_BUTTON = "This button is old. Send the file or link again.".freeze
+    FILE_GONE = "This file is not kept any more.".freeze
+    LIST_LIMIT = 30 # Telegram allows 100 buttons
     INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
     CANCEL = "cancel".freeze
     DEVICE = "to:".freeze
+    MENU = /\A(file|send|drop|stop|close)\b/
 
     # web: checks a link before we ask for the device.
     # background: runs a block in another thread. The tests run it at once.
-    def initialize(api:, worker:, web:, devices:, taildrop:, settings:, allowed_ids:, logger:,
+    def initialize(api:, worker:, web:, devices:, taildrop:, storage:, settings:, allowed_ids:, logger:,
                    background: ->(&work) { Thread.new(&work) })
       @api = api
       @worker = worker
@@ -32,10 +37,13 @@ module TeleTail
       @background = background
       @devices = devices
       @taildrop = taildrop
+      @storage = storage
       @settings = settings
       @allowed_ids = allowed_ids
       @logger = logger
       @answered = {} # questions that already got their tap
+      @checked = {} # links with their name, until the device is tapped
+      @menus = {} # lists with buttons that go away when nobody taps
     end
 
     # This bot has no command menu. Another program may have set one for the same bot.
@@ -65,14 +73,111 @@ module TeleTail
       elsif (link = Link.from_message(message))
         # A slow server must not stop the bot from answering other messages.
         @background.call { check(status_for(message), link) }
-      elsif message.text.to_s.start_with?("/devices")
-        reply(message, device_list)
       else
-        # Also removes the buttons that another program left at the bottom of the chat.
-        reply(message, HELP, reply_markup: { remove_keyboard: true })
+        command(message)
       end
     rescue Devices::Error, Taildrop::Error => e
       status_for(message).finish("❌ #{e.message}")
+    end
+
+    def command(message)
+      case message.text.to_s[%r{\A/(\w+)}, 1]
+      when "devices" then reply(message, device_list)
+      when "files" then files(message)
+      when "queue" then queue(message)
+      when "cancel" then @worker.cancel ? forget(message) : reply(message, "No 📁 File or 🔗 Link is being sent now.")
+      when "retry"
+        status = own_status(message)
+        @worker.retry_failed(status) ? forget(message) : reply(message, "No 📁 File or 🔗 Link to retry now.")
+      else
+        # Also removes the buttons that another program left at the bottom of the chat.
+        reply(message, help, reply_markup: { remove_keyboard: true })
+      end
+    end
+
+    def files(message)
+      files = @storage.all.first(LIST_LIMIT)
+      return reply(message, "No 📁 File is kept now.") if files.empty?
+
+      buttons = files.map do |file|
+        [{ text: "#{file.delivered ? '✅' : '❌'} #{Disk.title(file)}", callback_data: "file:#{file.folder}" }]
+      end
+      menu(own_status(message), "📗 Kept files. Which one should I send?\n✅ already delivered  ❌ not yet", buttons)
+      forget(message)
+    end
+
+    def queue(message)
+      jobs = @worker.jobs.first(LIST_LIMIT)
+      return reply(message, "No 📁 File or 🔗 Link is waiting to be sent now.") if jobs.empty?
+
+      lines = jobs.map { |job, step| "#{step || '⏳ Waiting'}: #{Disk.title(job.file)}\nFor #{job.device.label}" }
+      buttons = jobs.map { |job, _step| [{ text: "🛑 Cancel #{job.file.name}", callback_data: "stop:#{job.id}" }] }
+      menu(own_status(message), lines.join("\n\n"), buttons)
+      forget(message)
+    end
+
+    # Shows a list with buttons, which goes away when nobody taps one.
+    def menu(status, text, buttons)
+      status.show(text, buttons: [*buttons, [{ text: "Close", callback_data: "close" }]])
+      @menus[status.message_id] = status
+      Thread.new do
+        sleep(@settings.keep_seconds(:list))
+        close(status) if @menus[status.message_id].equal?(status)
+      end
+    end
+
+    def close(status)
+      @menus.delete(status.message_id)
+      status.remove
+    end
+
+    def menu_button(query)
+      question = query.message
+      status = StatusMessage.new(api: @api, chat_id: question.chat.id, message_id: question.message_id,
+                                 settings: @settings, logger: @logger)
+      action, id, device_id = query.data.split(":", 3)
+      case action
+      when "file", "send"
+        file = @storage.find(id) or return answer(query, FILE_GONE)
+        action == "file" ? choose(query, status, file) : send_again(query, status, file, device_id)
+      when "drop"
+        @storage.delete(id)
+        answer(query, "Deleted")
+        close(status)
+      when "stop"
+        answer(query, @worker.cancel(id) ? nil : "This one has already ended.")
+        close(status)
+      when "close"
+        answer(query)
+        close(status)
+      end
+    end
+
+    def choose(query, status, file)
+      buttons = device_buttons("send:#{file.folder}:") << [{ text: "🗑 Delete this file", callback_data: "drop:#{file.folder}" }]
+      menu(status, "📗 #{Disk.title(file)}\nWhere should it go?", buttons)
+      answer(query)
+    end
+
+    def send_again(query, status, file, device_id)
+      device = @devices.find(device_id) or return answer(query, OLD_BUTTON)
+      return answer(query) unless first_tap?(query)
+
+      @menus.delete(status.message_id) # it shows the job from now on
+      answer(query)
+      @worker.add(file, device, status, path: file.path)
+    end
+
+    # A quick second tap can arrive before the buttons are gone.
+    def first_tap?(query)
+      key = [query.message.chat.id, query.message.message_id]
+      return false if @answered[key]
+
+      @answered[key] = true
+    end
+
+    def device_buttons(prefix)
+      @devices.all.map { |device| [{ text: device.label, callback_data: prefix + device.id }] }
     end
 
     def source(message) = IncomingFile.from_message(message) || Link.from_message(message)
@@ -80,16 +185,16 @@ module TeleTail
     # The question is a reply to the file. So the button brings the file back with it,
     # and it still works after a restart of the bot.
     def ask(status, file)
-      buttons = @devices.all.map { |device| [{ text: device.label, callback_data: "#{DEVICE}#{device.id}" }] }
-      buttons << [{ text: "✖️ Cancel", callback_data: CANCEL }]
-      size = " (#{Disk.human(file.size)})" if file.size
-      status.show("📥 #{file.name}#{size}\nWhere should it go?", buttons: buttons)
+      buttons = device_buttons(DEVICE) << [{ text: "🛑 Cancel", callback_data: CANCEL }]
+      status.show("📥 #{Disk.title(file)}\nWhere should it go?", buttons: buttons)
     end
 
     # Asks for the device only when the link leads to a file.
     def check(status, link)
       status.show("🔎 Checking the link")
-      ask(status, @web.check(link))
+      checked = @web.check(link)
+      ask(status, checked)
+      @checked[status.message_id] = link.with(name: checked.name, size: checked.size)
     rescue WebDownload::Error => e
       status.finish("❌ Link failed: #{e.message}")
     rescue Devices::Error => e
@@ -105,7 +210,16 @@ module TeleTail
                         settings: @settings, logger: @logger)
     end
 
+    # For the answer to a command, whose message is deleted at once.
+    def own_status(message)
+      StatusMessage.new(api: @api, chat_id: message.chat.id, settings: @settings, logger: @logger)
+    end
+
+    def forget(message) = status_for(message, message_id: message.message_id).remove
+
     def button(query)
+      return menu_button(query) if query.data.match?(MENU)
+
       question = query.message
       file = source(question.reply_to_message) if question.respond_to?(:reply_to_message) && question.reply_to_message
       return answer(query, OLD_BUTTON) unless file
@@ -114,28 +228,30 @@ module TeleTail
       device = @devices.find(query.data.delete_prefix(DEVICE)) unless query.data == CANCEL
       return answer(query, OLD_BUTTON) unless device || query.data == CANCEL
 
-      # A quick second tap can arrive before the buttons are gone.
-      key = [question.chat.id, question.message_id]
-      return answer(query) if @answered[key]
+      return answer(query) unless first_tap?(query)
 
-      @answered[key] = true
       answer(query)
+      file = @checked.delete(question.message_id) || file
       return @worker.add(file, device, status) if device
 
-      status.finish("✖️ Cancelled")
+      status.finish("🛑 Cancelled")
     rescue Devices::Error => e
       answer(query, e.message)
     end
 
+    def help = [HELP, *COMMANDS].join(gap(:owners))
+
+    # The line breaks between two points of a list.
+    def gap(kind) = "\n" * (@settings.blank_lines(kind) + 1)
+
     def device_list
-      owner_gap, device_gap = %i[owners devices].map { |kind| "\n" * (@settings.blank_lines(kind) + 1) }
       groups = @taildrop.online(@devices.all).group_by { |device, _online| device.owner }
       groups.flat_map do |owner, devices|
         lines = devices.map { |device, online| "#{device.label}: #{online ? 'online' : 'offline'}" }
         next lines.map { |line| "• #{line}" } unless owner # each is a point of its own
 
-        "• #{owner}\n#{lines.map { |line| INDENT + line }.join(device_gap)}"
-      end.join(owner_gap)
+        "• #{owner}\n#{lines.map { |line| INDENT + line }.join(gap(:devices))}"
+      end.join(gap(:owners))
     end
 
     # Telegram refuses the answer when the tap is too old. That must not stop the job.

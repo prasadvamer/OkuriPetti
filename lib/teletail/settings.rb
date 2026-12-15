@@ -5,7 +5,8 @@ module TeleTail
   # restart. A wrong value must not stop a job, so then we use the default.
   class Settings
     DEFAULTS = {
-      "keep_error_seconds" => 20, "keep_result_seconds" => 60,
+      "keep_error_seconds" => 20, "keep_result_seconds" => 60, "keep_list_seconds" => 120,
+      "keep_delivered_hours" => 6, "keep_failed_hours" => 24,
       "blank_lines_between_owners" => 1, "blank_lines_between_devices" => 0
     }.freeze
 
@@ -14,8 +15,11 @@ module TeleTail
       @logger = logger
     end
 
-    # kind: :error or :result
+    # kind: :error, :result or :list
     def keep_seconds(kind) = number("keep_#{kind}_seconds", Numeric)
+
+    # kind: :delivered or :failed
+    def keep_hours(kind) = number("keep_#{kind}_hours", Numeric)
 
     # kind: :owners or :devices
     def blank_lines(kind) = number("blank_lines_between_#{kind}", Integer, 0..5)

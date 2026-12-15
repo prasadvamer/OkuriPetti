@@ -32,7 +32,15 @@ Then send the bot a file or a link and tap a device. One message shows the progr
 
 The chat stays clean. Your message is deleted as soon as the job has ended, in whatever way, and a command as soon as it is answered. The bot's message follows some seconds later. The times, and the gaps in the `/devices` list, are in `settings.yaml`. A change there works at once. The log keeps the errors.
 
-`/devices` shows which devices are online.
+| Command | What it does |
+| --- | --- |
+| `/files` | Shows the files that are still on the home machine. Tap one to send it to another device, without a new download, or to delete it. |
+| `/queue` | Shows what is running and waiting. Each one has a cancel button. |
+| `/cancel` | Stops the running one. A file that was already downloaded completely stays in `/files`. |
+| `/retry` | Tries the last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
+| `/devices` | Shows which devices are online. |
+
+The Telegram server cannot stop a download. After `/cancel` it goes on in the background, and then the bot deletes the file. A download from a link stops at once.
 
 ### Links
 
@@ -79,7 +87,7 @@ Nothing to set up. Files arrive in Downloads.
 
 ## Downloaded files
 
-They are in `data/staging`, each in its own folder, and are deleted after the delivery. When a delivery fails the file stays there, and you can delete it yourself.
+They are in `data/staging`, each in its own folder. The bot deletes a file 6 hours after its last delivery, or after 24 hours when it was never delivered. Both times are in `settings.yaml`.
 
 The rest of `data` belongs to the Bot API server. One folder there has the bot token in its name, so do not share `data`. Git and the Docker build ignore it.
 

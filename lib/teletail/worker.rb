@@ -1,96 +1,180 @@
-require "fileutils"
+require "securerandom"
 require_relative "disk"
-require_relative "taildrop"
 require_relative "link"
+require_relative "storage"
+require_relative "taildrop"
 require_relative "telegram_download"
 require_relative "web_download"
 
 module TeleTail
   # Runs the jobs one after the other.
   class Worker
-    Job = Data.define(:file, :device, :status)
+    # Stops a running job from another thread. Not a StandardError, so that no download
+    # takes it for a lost connection.
+    class Cancelled < Exception; end # rubocop:disable Lint/InheritException
+    class Failed < StandardError; end
 
-    def initialize(download:, web:, disk:, taildrop:, logger:)
+    # file: an IncomingFile, a Link or a Storage::Kept.
+    # path: where the file is, when it was downloaded before.
+    Job = Data.define(:id, :file, :device, :status, :path) do
+      def initialize(file:, device:, status:, id: SecureRandom.hex(4), path: nil) = super
+    end
+
+    def initialize(download:, web:, disk:, taildrop:, storage:, logger:)
       @download = download
       @web = web
       @disk = disk
       @taildrop = taildrop
+      @storage = storage
       @logger = logger
-      @jobs = Queue.new
-      @busy = false
+      @lock = Mutex.new
+      @added = ConditionVariable.new
+      @waiting = []
     end
 
-    def add(file, device, status)
-      waiting = @jobs.size + (@busy ? 1 : 0)
-      status.show("📥 For #{device.label}: #{title(file)}#{"\nWaiting for #{waiting} other file(s)" if waiting.positive?}")
-      @jobs << Job.new(file: file, device: device, status: status)
+    def add(file, device, status, path: nil)
+      job = Job.new(file: file, device: device, status: status, path: path)
+      ahead = @lock.synchronize { @waiting.size + (@current ? 1 : 0) }
+      status.show("📥 For #{device.label}: #{Disk.title(file)}#{"\nWaiting for #{ahead} other file(s)" if ahead.positive?}")
+      @lock.synchronize do
+        @waiting << job
+        @added.signal
+      end
+    end
+
+    # [[job, step], ...], the running one first. The step of a waiting job is nil.
+    def jobs = @lock.synchronize { [*(@current && [[@current, @step]]), *@waiting.map { |job| [job, nil] }] }
+
+    # Without an id: the running job. Returns nil when there is no such job.
+    # The job itself tells the user how it ended.
+    def cancel(id = nil)
+      job = @lock.synchronize do
+        if @current && (id.nil? || @current.id == id)
+          @thread.raise(Cancelled) unless @cancelled
+          @cancelled = true
+          return @current
+        end
+        @waiting.find { |waiting| waiting.id == id }&.tap { |found| @waiting.delete(found) }
+      end
+      job&.status&.finish("🛑 Cancelled")
+      job
+    end
+
+    # Adds the last failed job again. Returns nil when there is none.
+    def retry_failed(status)
+      job = @lock.synchronize { @failed.tap { @failed = nil } }
+      job && add(job.file, job.device, status, path: job.path)
     end
 
     def start
       Thread.new do
-        loop do
-          job = @jobs.pop
-          @busy = true
-          run(job)
-        ensure
-          @busy = false
-        end
+        # The threads of the jobs inherit this. So a cancel can only arrive where a job allows it.
+        Thread.handle_interrupt(Cancelled => :never) { loop { turn } }
       end
     end
 
-    # An error never names the file or the link.
+    # One job. An error never names the file or the link, because it stays in the chat for a while.
     def run(job)
-      job.status.show("🔎 Checking: #{title(job.file)}")
-      job = job.with(file: @web.check(job.file)) if job.file.is_a?(Link)
-      path = fetch(job)
-      deliver(path, job) if path
-    rescue WebDownload::Error => e
-      @logger.error("Link failed: #{e.message}")
-      job.status.finish("❌ Link failed: #{e.message}")
+      path = nil
+      Thread.handle_interrupt(Cancelled => :never) do
+        path = job.path if job.path && File.exist?(job.path)
+        raise Failed, "This file is not kept any more" if path.nil? && job.file.is_a?(Storage::Kept)
+
+        file = path ? job.file : check(job)
+        path ||= fetch(file, job)
+        deliver(path, file, job)
+      end
+    rescue Cancelled
+      @logger.info("Cancelled")
+      job.status.finish("🛑 Cancelled#{"\n\nThe file is kept, see /files" if path}")
+    rescue Failed => e
+      @logger.error(e.message.lines.first.chomp)
+      failed(job, path)
+      job.status.finish("❌ #{e.message}")
     rescue StandardError => e
       @logger.error("#{e.class} in #{e.backtrace&.first}")
+      failed(job, path)
       job.status.finish("❌ Failed: unexpected error, see the log")
     end
 
     private
 
-    # Returns the path of the staged file, or nil when the download failed.
-    def fetch(job)
-      file = job.file
+    # Waits for a job and runs it. Also deletes old files, because now no download runs.
+    def turn(wait: 60)
+      thread = @lock.synchronize do
+        @added.wait(@lock, wait) if @waiting.empty?
+        job = @current = @waiting.shift
+        @step = "🔎 Checking"
+        @cancelled = false
+        @thread = job && Thread.new { run(job) }
+      end
+      begin
+        thread&.join
+      rescue Cancelled
+        nil # came when the job had already ended
+      end
+      @lock.synchronize { @current = nil }
+      @storage.sweep(in_use: @lock.synchronize { @waiting.filter_map(&:path) })
+    rescue StandardError => e
+      @lock.synchronize { @current = nil }
+      @logger.error("#{e.class} in #{e.backtrace&.first}")
+    end
+
+    def failed(job, path)
+      return if path.nil? && job.file.is_a?(Storage::Kept) # nothing left to try
+
+      @lock.synchronize { @failed = job.with(path: path) }
+    end
+
+    # Only here can a cancel stop the job.
+    def stoppable(&) = Thread.handle_interrupt(Cancelled => :immediate, &)
+
+    def show(job, step, file)
+      @step = step
+      job.status.show("#{step}: #{Disk.title(file)}")
+    end
+
+    def check(job)
+      show(job, "🔎 Checking", job.file)
+      return job.file unless job.file.is_a?(Link)
+
+      file = stoppable { @web.check(job.file) }
+      @lock.synchronize { @current = @current.with(file: file) if @current&.id == job.id } # it has a name now
+      file
+    rescue WebDownload::Error => e
+      raise Failed, "Link failed: #{e.message}"
+    end
+
+    # Returns the path of the staged file.
+    def fetch(file, job)
       percent = nil
       @disk.check(file.size) if file.size
-      job.status.show("⬇️ Downloading: #{title(file)}")
-      path = (file.is_a?(Link) ? @web : @download).call(file) do |bytes|
-        percent = [bytes * 100 / file.size, 99].min if file.size&.positive?
-        job.status.show("⬇️ Downloading #{percent ? "#{percent}%" : Disk.human(bytes)}: #{title(file)}")
+      show(job, "⬇️ Downloading", file)
+      path = stoppable do
+        (file.is_a?(Link) ? @web : @download).call(file) do |bytes|
+          percent = [bytes * 100 / file.size, 99].min if file.size&.positive?
+          show(job, "⬇️ Downloading #{percent ? "#{percent}%" : Disk.human(bytes)}", file)
+        end
       end
-      @logger.info("Staged #{path}")
+      @logger.info("Staged in #{File.basename(File.dirname(path))}")
       path
     rescue Disk::NotEnoughSpace => e
-      job.status.finish("❌ #{e.message}")
-      nil
+      raise Failed, "#{e.message}#{"\n\nDelete a kept file with /files, then send /retry" if @storage.all.any?}"
     rescue TelegramDownload::Error, WebDownload::Error => e
-      @logger.error("Download failed: #{e.message}")
-      job.status.finish("❌ Download failed#{" at #{percent}%" if percent}: #{e.message}")
-      nil
+      raise Failed, "Download failed#{" at #{percent}%" if percent}: #{e.message}"
     end
 
-    # The staged copy is deleted only after the device has the whole file.
-    def deliver(path, job)
+    def deliver(path, file, job)
       label = job.device.label
-      job.status.show("📤 Sending to #{label}: #{title(job.file)}")
-      @taildrop.send_file(path, job.device) do |percent|
-        job.status.show("📤 Sending to #{label} #{percent}%: #{title(job.file)}")
+      show(job, "📤 Sending to #{label}", file)
+      stoppable do
+        @taildrop.send_file(path, job.device) { |percent| show(job, "📤 Sending to #{label} #{percent}%", file) }
       end
-      FileUtils.rm_rf(File.dirname(path))
+      @storage.delivered(path)
       @logger.info("Delivered to #{job.device.id}")
-      job.status.finish("✅ Delivered to #{label}: #{title(job.file)}", keep: :result)
+      job.status.finish("✅ Delivered to #{label}: #{Disk.title(file)}", keep: :result)
     rescue Taildrop::Error => e
-      folder = File.basename(File.dirname(path))
-      @logger.error("Delivery failed: #{e.message}. The file is in #{folder}")
-      job.status.finish("❌ Not delivered: #{e.message}\n\nThe file is kept on the home machine in data/staging/#{folder}")
+      raise Failed, "Not delivered: #{e.message}\n\nThe file is kept. /retry sends it again."
     end
-
-    def title(file) = [file.name, file.size && "(#{Disk.human(file.size)})"].compact.join(" ")
   end
 end
