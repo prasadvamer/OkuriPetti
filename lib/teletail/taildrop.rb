@@ -19,12 +19,12 @@ module TeleTail
     # Raises an Error with the reason when the device cannot receive a file now.
     def check(device)
       peer = find(peers, device)
-      raise Error, "#{device.label} (#{device.tailscale_name}) is not in your Tailscale network" unless peer
-      raise Error, "#{device.label} is offline" unless peer["Online"]
+      raise Error, "#{device.title} (#{device.tailscale_name}) is not in your Tailscale network" unless peer
+      raise Error, "#{device.title} is offline" unless peer["Online"]
 
       reason = peer["NoFileSharingReason"].to_s
-      raise Error, "#{device.label} cannot receive files: #{reason}" unless reason.empty?
-      raise Error, "#{device.label} does not answer. Is it on, with Tailscale connected?" unless answers?(peer, tries: 3)
+      raise Error, "#{device.title} cannot receive files: #{reason}" unless reason.empty?
+      raise Error, "#{device.title} does not answer. Is it on, with Tailscale connected?" unless answers?(peer, tries: 3)
 
       peer
     end

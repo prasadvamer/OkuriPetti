@@ -8,6 +8,9 @@ module TeleTail
 
     Device = Data.define(:id, :label, :tailscale_name, :owner) do
       def initialize(owner: nil, **others) = super
+
+      # Two owners can use the same label, so the name of a device has both.
+      def title = owner ? "#{owner}'s #{label}" : label
     end
     ID = /\A[a-zA-Z0-9_-]{1,30}\z/ # goes into the button data, where Telegram allows 64 bytes
 

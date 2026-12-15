@@ -22,7 +22,7 @@ module TeleTail
     OLD_BUTTON = "This button is old. Send the file or link again.".freeze
     FILE_GONE = "This file is not kept any more.".freeze
     ENDED = "This one has already ended.".freeze
-    LIST_LIMIT = 30 # Telegram allows 100 buttons
+    LIST_LIMIT = 15 # with long names, more do not fit into one message
     INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
     CANCEL = "cancel".freeze
     DEVICE = "to:".freeze
@@ -97,23 +97,35 @@ module TeleTail
     end
 
     def files(message)
-      files = @storage.all.first(LIST_LIMIT)
+      files = @storage.all
       return reply(message, "No 📁 File is kept now.") if files.empty?
 
-      buttons = files.map do |file|
-        [{ text: "#{file.delivered ? '✅' : '❌'} #{Disk.title(file)}", callback_data: "file:#{file.folder}" }]
+      numbered(message, files, head: "📗 Kept files. Which one should I send?\n✅ already delivered  ❌ not yet") do |file|
+        icon = file.delivered ? "✅" : "❌"
+        ["#{icon} #{Disk.title(file)}", "#{icon} #{file.name}", "file:#{file.folder}"]
       end
-      menu(own_status(message), "📗 Kept files. Which one should I send?\n✅ already delivered  ❌ not yet", buttons)
-      forget(message)
     end
 
     def queue(message)
-      jobs = @worker.jobs.first(LIST_LIMIT)
+      jobs = @worker.jobs
       return reply(message, "No 📁 File or 🔗 Link is waiting to be sent now.") if jobs.empty?
 
-      lines = jobs.map { |job, step| "#{step || '⏳ Waiting'}: #{Disk.title(job.file)}\nFor #{job.device.label}" }
-      buttons = jobs.map { |job, _step| [{ text: "🛑 Cancel #{job.file.name}", callback_data: "ask:#{job.id}" }] }
-      menu(own_status(message), lines.join("\n\n"), buttons)
+      numbered(message, jobs, head: "Current Queue") do |job, step|
+        ["#{step || '⏳ Waiting'}:\n#{Disk.title(job.file)}", "🛑 Cancel: #{job.file.name}", "ask:#{job.id}"]
+      end
+    end
+
+    # Telegram cuts long names in a button, and similar names then look the same. So the
+    # message has the full names, and each button has the number of its line.
+    # The block returns the line, the text of the button and its data.
+    def numbered(message, items, head:)
+      rows = items.first(LIST_LIMIT).each_with_index.map do |item, index|
+        line, text, data = yield item
+        number = (index + 1).digits.reverse.map { |digit| "#{digit}\uFE0F\u20E3" }.join # 1️⃣
+        ["#{number} #{line}", [{ text: "#{number} #{text}", callback_data: data }]]
+      end
+      more = "… and #{items.size - LIST_LIMIT} more" if items.size > LIST_LIMIT
+      menu(own_status(message), [head, *rows.map(&:first), more].compact.join("\n\n"), rows.map(&:last))
       forget(message)
     end
 
@@ -128,13 +140,14 @@ module TeleTail
     # Nothing stops before the user says yes. The button has the id of the job, so a late
     # tap can never stop another one.
     def confirm(status, job)
-      menu(status, "🛑 Cancel this one?\n\n#{Disk.title(job.file)}\nFor #{job.device.label}",
-           [[{ text: "🛑 Yes, cancel", callback_data: "stop:#{job.id}" }]], close: "🟢 No, keep it")
+      menu(status, "🛑 Cancel this one?\n\n#{Disk.title(job.file)}\nFor #{job.device.title}",
+           [[{ text: "🛑 Yes, cancel", callback_data: "stop:#{job.id}" }],
+            [{ text: "🟢 No, keep it", callback_data: "close" }]])
     end
 
     # Shows a list with buttons, which goes away when nobody taps one.
-    def menu(status, text, buttons, close: "Close")
-      status.show(text, buttons: [*buttons, [{ text: close, callback_data: "close" }]])
+    def menu(status, text, buttons)
+      status.show(text, buttons: buttons)
       @menus[status.message_id] = status
       Thread.new do
         sleep(@settings.keep_seconds(:list))
@@ -197,7 +210,7 @@ module TeleTail
     end
 
     def device_buttons(prefix)
-      @devices.all.map { |device| [{ text: device.label, callback_data: prefix + device.id }] }
+      @devices.all.map { |device| [{ text: device.title, callback_data: prefix + device.id }] }
     end
 
     def source(message) = IncomingFile.from_message(message) || Link.from_message(message)

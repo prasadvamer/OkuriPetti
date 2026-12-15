@@ -35,7 +35,8 @@ module TeleTail
     def add(file, device, status, path: nil)
       job = Job.new(file: file, device: device, status: status, path: path)
       ahead = @lock.synchronize { @waiting.size + (@current ? 1 : 0) }
-      status.show("📥 For #{device.label}: #{Disk.title(file)}#{"\nWaiting for #{ahead} other file(s)" if ahead.positive?}")
+      waiting = "\n\nWaiting for #{ahead} other file#{'s' if ahead > 1}" if ahead.positive?
+      status.show("📥 For #{device.title}:\n#{Disk.title(file)}#{waiting}")
       @lock.synchronize do
         @waiting << job
         @added.signal
@@ -131,7 +132,7 @@ module TeleTail
 
     def show(job, step, file)
       @step = step
-      job.status.show("#{step}: #{Disk.title(file)}")
+      job.status.show("#{step}:\n#{Disk.title(file)}")
     end
 
     def check(job)
@@ -165,14 +166,14 @@ module TeleTail
     end
 
     def deliver(path, file, job)
-      label = job.device.label
+      label = job.device.title
       show(job, "📤 Sending to #{label}", file)
       stoppable do
         @taildrop.send_file(path, job.device) { |percent| show(job, "📤 Sending to #{label} #{percent}%", file) }
       end
       @storage.delivered(path)
       @logger.info("Delivered to #{job.device.id}")
-      job.status.finish("✅ Delivered to #{label}: #{Disk.title(file)}", keep: :result)
+      job.status.finish("✅ Delivered to #{label}:\n#{Disk.title(file)}", keep: :result)
     rescue Taildrop::Error => e
       raise Failed, "Not delivered: #{e.message}\n\nThe file is kept. /retry sends it again."
     end

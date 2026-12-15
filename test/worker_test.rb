@@ -35,11 +35,17 @@ class WorkerTest < Minitest::Test
   def test_all_steps
     texts = run_job(download: ->(_file, &progress) { progress.call(1_260_000_000); @path },
                     send_file: ->(_path, _device, &progress) { progress.call(70) })
-    assert_equal ["🔎 Checking: a.mkv (3.0 GB)", "⬇️ Downloading: a.mkv (3.0 GB)", "⬇️ Downloading 42%: a.mkv (3.0 GB)",
-                  "📤 Sending to Laptop: a.mkv (3.0 GB)", "📤 Sending to Laptop 70%: a.mkv (3.0 GB)",
-                  "✅ Delivered to Laptop: a.mkv (3.0 GB)"], texts
+    assert_equal ["🔎 Checking:\na.mkv (3.0 GB)", "⬇️ Downloading:\na.mkv (3.0 GB)", "⬇️ Downloading 42%:\na.mkv (3.0 GB)",
+                  "📤 Sending to Laptop:\na.mkv (3.0 GB)", "📤 Sending to Laptop 70%:\na.mkv (3.0 GB)",
+                  "✅ Delivered to Laptop:\na.mkv (3.0 GB)"], texts
     assert_equal [[@path, true]], @storage.all.map { |file| [file.path, file.delivered] }
     assert_equal :result, @status.keep
+  end
+
+  def test_the_owner_is_shown
+    status = FakeStatus.new
+    worker.tap { |found| found.add(FILE, LAPTOP.with(owner: "Anu"), status) }
+    assert_equal "📥 For Anu's Laptop:\na.mkv (3.0 GB)", status.texts.last
   end
 
   def test_no_space_means_no_download
@@ -68,8 +74,8 @@ class WorkerTest < Minitest::Test
     web.define_singleton_method(:check) { |link| link.with(name: "a.zip", size: 5_000_000) }
     web.define_singleton_method(:call) { |_link, &progress| progress.call(1_000_000); path }
     texts = run_job(file: LINK, web: web, download: ->(_) { flunk })
-    assert_equal ["🔎 Checking: link", "⬇️ Downloading: a.zip (5.0 MB)", "⬇️ Downloading 20%: a.zip (5.0 MB)",
-                  "📤 Sending to Laptop: a.zip (5.0 MB)", "✅ Delivered to Laptop: a.zip (5.0 MB)"], texts
+    assert_equal ["🔎 Checking:\nlink", "⬇️ Downloading:\na.zip (5.0 MB)", "⬇️ Downloading 20%:\na.zip (5.0 MB)",
+                  "📤 Sending to Laptop:\na.zip (5.0 MB)", "✅ Delivered to Laptop:\na.zip (5.0 MB)"], texts
   end
 
   def test_bad_link
@@ -81,7 +87,7 @@ class WorkerTest < Minitest::Test
   def test_a_kept_file_is_sent_without_a_download
     sent = []
     texts = run_job(file: @storage.all.first, path: @path, download: ->(_) { flunk }, send_file: ->(path, _) { sent << path })
-    assert_equal ["📤 Sending to Laptop: a.mkv (1 B)", "✅ Delivered to Laptop: a.mkv (1 B)"], texts
+    assert_equal ["📤 Sending to Laptop:\na.mkv (1 B)", "✅ Delivered to Laptop:\na.mkv (1 B)"], texts
     assert_equal [@path], sent
   end
 
@@ -118,7 +124,7 @@ class WorkerTest < Minitest::Test
       a, b, c = %w[a b c].map { |name| add(name) }
       wait_until { @worker.jobs.first[1] == "⬇️ Downloading" }
       assert_equal [["a", "⬇️ Downloading"], ["b", nil], ["c", nil]], @worker.jobs.map { |job, step| [job.file.name, step] }
-      assert_match "Waiting for 2", c.texts.first
+      assert_equal "📥 For Laptop:\nc (3.0 GB)\n\nWaiting for 2 other files", c.texts.first
 
       assert @worker.cancel(@worker.jobs[1][0].id)
       assert_equal "🛑 Cancelled", b.texts.last
