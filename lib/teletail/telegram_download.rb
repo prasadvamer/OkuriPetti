@@ -1,0 +1,117 @@
+require "fileutils"
+require "json"
+require "net/http"
+require "securerandom"
+
+module TeleTail
+  # Downloads a Telegram file with the local Bot API server and moves it to staging.
+  #
+  # getFile answers only when the whole file is on disk. Until then we look at the
+  # server's temp folder to see the progress.
+  class TelegramDownload
+    class Error < StandardError; end
+
+    # The server closes a quiet connection after some minutes, but goes on downloading.
+    # So we ask again, and give up only when no new bytes arrive for STALL_LIMIT.
+    READ_TIMEOUT = 240
+    STALL_LIMIT = 600
+
+    def initialize(token:, api_url:, staging_dir:, logger:, interval: 3, read_timeout: READ_TIMEOUT,
+                   stall_limit: STALL_LIMIT, server_dir: "/var/lib/telegram-bot-api")
+      @uri = URI("#{api_url}/bot#{token}/getFile")
+      @staging_dir = staging_dir
+      @temp_dir = File.join(server_dir, token, "temp")
+      @logger = logger
+      @interval = interval
+      @read_timeout = read_timeout
+      @stall_limit = stall_limit
+    end
+
+    # Returns the path of the staged file. Calls the block with the downloaded bytes.
+    def call(file)
+      before = parts
+      moved_at = clock
+      bytes = 0
+      request = ask(file.id)
+      until request.join(@interval)
+        now = downloaded(before)
+        if now > bytes
+          bytes = now
+          moved_at = clock
+          yield bytes if block_given?
+        elsif clock - moved_at > @stall_limit
+          raise Error, "no new data for #{@stall_limit / 60} minutes"
+        end
+      end
+      stage(request.value, file)
+    ensure
+      request&.kill
+    end
+
+    private
+
+    def ask(file_id)
+      thread = Thread.new do
+        path = nil
+        path = try_get_file(file_id) || sleep(@interval) && nil until path
+        path
+      end
+      thread.report_on_exception = false
+      thread
+    end
+
+    # Returns the path, or nil when we should ask again.
+    def try_get_file(file_id)
+      http = Net::HTTP.new(@uri.host, @uri.port)
+      http.read_timeout = @read_timeout
+      http.max_retries = 0
+      response = http.start { |open| open.post(@uri.path, JSON.generate(file_id: file_id), "Content-Type" => "application/json") }
+      answer = JSON.parse(response.body)
+      return answer.dig("result", "file_path") || raise(Error, "Telegram sent no file path") if answer["ok"]
+
+      code = answer["error_code"].to_i
+      raise Error, answer["description"].to_s unless code == 429 || code >= 500
+
+      @logger.warn("getFile: error #{code}, asking again")
+      nil
+    rescue Timeout::Error, SystemCallError, SocketError, IOError, JSON::ParserError => e
+      @logger.debug("getFile: #{e.class}, asking again")
+      nil
+    end
+
+    # The parts of a file arrive in any order, so its length says nothing. We count the
+    # blocks that are really on disk. Only one download runs at a time.
+    # before: the parts of older downloads, which do not change any more.
+    def downloaded(before) = (parts.to_a - before.to_a).map { |_name, (_time, bytes)| bytes }.max || 0
+
+    # { name => [time of the last change, bytes] }
+    def parts
+      Dir.children(@temp_dir).each_with_object({}) do |name, found|
+        stat = File.stat(File.join(@temp_dir, name))
+        found[name] = [stat.mtime, stat.blocks * 512] if stat.file?
+      rescue Errno::ENOENT
+        nil # just finished
+      end
+    rescue Errno::ENOENT
+      {}
+    end
+
+    def stage(path, file)
+      raise Error, "the Bot API server is not in local mode" unless path.start_with?("/")
+
+      size = File.size(path)
+      raise Error, "got #{size} bytes instead of #{file.size}" if file.size && size != file.size
+
+      folder = File.join(@staging_dir, SecureRandom.hex(4))
+      FileUtils.mkdir_p(folder)
+      target = File.join(folder, file.name)
+      File.rename(path, target)
+      target
+    rescue SystemCallError => e
+      # The message contains the path, and the path contains the bot token.
+      raise Error, "cannot move the file to staging (#{e.class.name.split('::').last})"
+    end
+
+    def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+end

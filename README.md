@@ -1,0 +1,84 @@
+# TeleTail
+
+Forward a file to a private Telegram bot and it lands on one of your own devices. Files can be larger than 3 GB.
+
+Status: **M2**. Forward a file, tap a device, and the bot downloads the file and sends it there with Tailscale.
+
+## Setup
+
+Only Docker is needed. Ruby and the gems live inside the container.
+
+1. Talk to [@BotFather](https://t.me/BotFather), send `/newbot` and copy the token. Use a new bot, not one that another program already uses.
+2. Open [my.telegram.org](https://my.telegram.org), go to "API development tools", create an app and copy `api_id` and `api_hash`.
+3. Create the two settings files and fill them in, see [Devices](#devices) for the second:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   ```bash
+   cp devices.example.yaml devices.yaml
+   ```
+
+4. Start:
+
+   ```bash
+   docker compose up --build
+   ```
+
+5. Log in to Tailscale, see below.
+
+Then forward a file to the bot and tap a device. One message shows the progress. Files are handled one at a time; the others wait. The queue is lost when the bot restarts.
+
+`/devices` shows which devices are online.
+
+## Tailscale login
+
+Tailscale runs in its own container and joins your network as `teletail`. Nothing is installed on the home machine. While the bot is running, do this once:
+
+```bash
+docker compose exec tailscale tailscale up --hostname=teletail
+```
+
+Open the link that it prints and log in with the same account as your devices. The login stays in the Docker volume `teletail_ts-state`.
+
+- In the [admin console](https://login.tailscale.com/admin/settings/general), turn on **Send Files**.
+- On the [Machines page](https://login.tailscale.com/admin/machines), open the menu of `teletail` and choose **Disable key expiry**. Otherwise the login ends after some months.
+
+## Devices
+
+Each device in `devices.yaml` becomes a button. `tailscale_name` is the name on the Machines page. A change works at once.
+
+### Linux laptop
+
+Received files wait in Tailscale's inbox until something saves them. This service saves them to `~/TeleTail`. Run on the laptop, with `device-scripts/teletail-receive.service` copied to it:
+
+```bash
+sudo tailscale set --operator=$USER
+```
+
+```bash
+install -D -m 644 teletail-receive.service ~/.config/systemd/user/teletail-receive.service
+```
+
+```bash
+systemctl --user enable --now teletail-receive
+```
+
+For another folder or a pen drive, change `%h/TeleTail` in the file.
+
+### Windows and macOS
+
+Nothing to set up. Files arrive in Downloads.
+
+## Downloaded files
+
+They are in `data/staging`, each in its own folder, and are deleted after the delivery. When a delivery fails the file stays there, and you can delete it yourself.
+
+The rest of `data` belongs to the Bot API server. One folder there has the bot token in its name, so do not share `data`. Git and the Docker build ignore it.
+
+## Tests
+
+```bash
+docker compose run --rm --no-deps bot ruby test/all_test.rb
+```

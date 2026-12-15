@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+
+# Your own devices
+devices*.yaml
+!devices.example.yaml
+
+# Downloads and the Bot API server, with the bot token in a folder name
+data/
+
+*.log
