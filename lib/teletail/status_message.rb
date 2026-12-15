@@ -20,7 +20,7 @@ module TeleTail
     # A problem with the status must never stop the job itself.
     # buttons: rows of { text:, callback_data: }. An edit without buttons removes them.
     def show(text, buttons: nil)
-      return if text == @text
+      return if text == @text || quiet_for.positive?
 
       options = { chat_id: @chat_id, text: text, link_preview_options: { is_disabled: true } }
       options[:reply_markup] = { inline_keyboard: buttons } if buttons
@@ -33,6 +33,7 @@ module TeleTail
       end
       @text = text
     rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
+      slow_down(e)
       @logger.warn("Could not update the status message (#{e.class})")
     end
 
@@ -40,7 +41,7 @@ module TeleTail
     # keep: :error or :result, how long it stays, see Settings.
     def finish(text, keep: :error)
       TRIES.times do |count|
-        sleep(@pause) if count.positive?
+        sleep([count.positive? ? @pause : 0, quiet_for].max)
         show(text)
         break if @text == text
       end
@@ -61,6 +62,17 @@ module TeleTail
     def remove = delete(@message_id)
 
     private
+
+    # Telegram says how long we must wait after too many edits (error 429).
+    def slow_down(error)
+      return unless error.is_a?(Telegram::Bot::Exceptions::ResponseError) && error.error_code.to_i == 429
+
+      @quiet_until = clock + (error.data.dig("parameters", "retry_after") || 5).clamp(0, 60)
+    end
+
+    def quiet_for = [(@quiet_until || 0) - clock, 0].max
+
+    def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     # Telegram allows this for messages that are younger than 48 hours.
     def delete(message_id)

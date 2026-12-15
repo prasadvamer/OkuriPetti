@@ -35,8 +35,8 @@ class WorkerTest < Minitest::Test
   def test_all_steps
     texts = run_job(download: ->(_file, &progress) { progress.call(1_260_000_000); @path },
                     send_file: ->(_path, _device, &progress) { progress.call(70) })
-    assert_equal ["🔎 Checking:\na.mkv (3.0 GB)", "⬇️ Downloading:\na.mkv (3.0 GB)", "⬇️ Downloading 42%:\na.mkv (3.0 GB)",
-                  "📤 Sending to Laptop:\na.mkv (3.0 GB)", "📤 Sending to Laptop 70%:\na.mkv (3.0 GB)",
+    assert_equal ["🔎 Checking:\na.mkv (3.0 GB)", "⬇️ Downloading:\na.mkv (3.0 GB)", "⬇️ Downloading 42.00%:\na.mkv\n\n1.3 GB of 3.0 GB",
+                  "📤 Sending to Laptop:\na.mkv (3.0 GB)", "📤 Sending to Laptop 70.00%:\na.mkv\n\n2.1 GB of 3.0 GB",
                   "✅ Delivered to Laptop:\na.mkv (3.0 GB)"], texts
     assert_equal [[@path, true]], @storage.all.map { |file| [file.path, file.delivered] }
     assert_equal :result, @status.keep
@@ -56,7 +56,7 @@ class WorkerTest < Minitest::Test
   def test_failed_download_tells_where_it_stopped_and_sends_nothing
     texts = run_job(download: ->(_file, &progress) { progress.call(300_000_000); raise TeleTail::TelegramDownload::Error, "gone" },
                     send_file: ->(*) { flunk })
-    assert_equal "❌ Download failed at 10%: gone", texts.last
+    assert_equal "❌ Download failed at 10.00%: gone", texts.last
   end
 
   def test_failed_delivery_keeps_the_file
@@ -74,7 +74,7 @@ class WorkerTest < Minitest::Test
     web.define_singleton_method(:check) { |link| link.with(name: "a.zip", size: 5_000_000) }
     web.define_singleton_method(:call) { |_link, &progress| progress.call(1_000_000); path }
     texts = run_job(file: LINK, web: web, download: ->(_) { flunk })
-    assert_equal ["🔎 Checking:\nlink", "⬇️ Downloading:\na.zip (5.0 MB)", "⬇️ Downloading 20%:\na.zip (5.0 MB)",
+    assert_equal ["🔎 Checking:\nlink", "⬇️ Downloading:\na.zip (5.0 MB)", "⬇️ Downloading 20.00%:\na.zip\n\n1.0 MB of 5.0 MB",
                   "📤 Sending to Laptop:\na.zip (5.0 MB)", "✅ Delivered to Laptop:\na.zip (5.0 MB)"], texts
   end
 

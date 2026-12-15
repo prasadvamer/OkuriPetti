@@ -27,6 +27,22 @@ class StatusMessageTest < Minitest::Test
     assert_equal [7, 7, 7, 50], @calls
   end
 
+  def test_too_many_edits
+    calls = []
+    body = JSON.generate(ok: false, error_code: 429, description: "x", parameters: { retry_after: 0.3 })
+    error = Telegram::Bot::Exceptions::ResponseError.new(response: Struct.new(:body, :status).new(body, 429))
+    api = Object.new
+    api.define_singleton_method(:edit_message_text) do |text:, **|
+      calls << text
+      raise error if text == "1"
+    end
+    api.define_singleton_method(:delete_message) { |**| nil }
+    status = TeleTail::StatusMessage.new(api: api, chat_id: 1, message_id: 5, settings: NoWaiting, logger: SILENT, pause: 0)
+    %w[1 2].each { |text| status.show(text) }
+    status.finish("done")
+    assert_equal %w[1 done], calls
+  end
+
   def test_a_message_that_is_too_old_is_tried_once
     finish(api(refusal(400)))
     assert_equal [7, 50], @calls

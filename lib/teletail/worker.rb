@@ -1,6 +1,7 @@
 require "securerandom"
 require_relative "disk"
 require_relative "link"
+require_relative "progress"
 require_relative "storage"
 require_relative "taildrop"
 require_relative "telegram_download"
@@ -130,9 +131,9 @@ module TeleTail
     # Only here can a cancel stop the job.
     def stoppable(&) = Thread.handle_interrupt(Cancelled => :immediate, &)
 
-    def show(job, step, file)
-      @step = step
-      job.status.show("#{step}:\n#{Disk.title(file)}")
+    def show(job, step, file, progress = nil)
+      @step = "#{step}#{progress&.percent}"
+      job.status.show("#{@step}:\n#{progress ? "#{file.name}\n\n#{progress.details}" : Disk.title(file)}")
     end
 
     def check(job)
@@ -148,13 +149,13 @@ module TeleTail
 
     # Returns the path of the staged file.
     def fetch(file, job)
-      percent = nil
+      progress = Progress.new(file.size)
       @disk.check(file.size) if file.size
       show(job, "⬇️ Downloading", file)
       path = stoppable do
         (file.is_a?(Link) ? @web : @download).call(file) do |bytes|
-          percent = [bytes * 100 / file.size, 99].min if file.size&.positive?
-          show(job, "⬇️ Downloading #{percent ? "#{percent}%" : Disk.human(bytes)}", file)
+          progress.bytes = bytes
+          show(job, "⬇️ Downloading", file, progress)
         end
       end
       @logger.info("Staged in #{File.basename(File.dirname(path))}")
@@ -162,14 +163,18 @@ module TeleTail
     rescue Disk::NotEnoughSpace => e
       raise Failed, "#{e.message}#{"\n\nDelete a kept file with /files, then send /retry" if @storage.all.any?}"
     rescue TelegramDownload::Error, WebDownload::Error => e
-      raise Failed, "Download failed#{" at #{percent}%" if percent}: #{e.message}"
+      raise Failed, "Download failed#{" at#{progress.percent}" unless progress.percent.empty?}: #{e.message}"
     end
 
     def deliver(path, file, job)
       label = job.device.title
+      progress = Progress.new(file.size || File.size(path))
       show(job, "📤 Sending to #{label}", file)
       stoppable do
-        @taildrop.send_file(path, job.device) { |percent| show(job, "📤 Sending to #{label} #{percent}%", file) }
+        @taildrop.send_file(path, job.device) do |percent|
+          progress.percent = percent
+          show(job, "📤 Sending to #{label}", file, progress)
+        end
       end
       @storage.delivered(path)
       @logger.info("Delivered to #{job.device.id}")

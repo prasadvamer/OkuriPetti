@@ -1,19 +1,27 @@
 require "json"
 require "open3"
-require "pty"
+require "uri"
 
 module TeleTail
   # Sends files to a device with the tailscale command. It talks to the tailscale
   # container through a shared socket.
   class Taildrop
     class Error < StandardError; end
+    # Right after a cancel the device still has the old transfer open and refuses the file.
+    class Busy < StandardError; end
+    BUSY_TRIES = 6
 
-    # When a device disappears during a transfer, tailscale waits forever.
+    # When a device disappears during a transfer, tailscale waits forever. A slow network is
+    # no reason to stop: 0.01% more is enough to go on.
     STALL_LIMIT = 180
 
-    def initialize(command: "tailscale", stall_limit: STALL_LIMIT)
+    # interval: seconds between two calls of the progress block.
+    # busy_pause: seconds before another try, see send_file.
+    def initialize(command: "tailscale", stall_limit: STALL_LIMIT, interval: 3, busy_pause: 10)
       @command = command
       @stall_limit = stall_limit
+      @interval = interval
+      @busy_pause = busy_pause
     end
 
     # Raises an Error with the reason when the device cannot receive a file now.
@@ -38,21 +46,35 @@ module TeleTail
       end.to_h(&:value)
     end
 
-    # Calls the block with the percentage.
+    # Calls the block with the percentage, like 0.37.
     def send_file(path, device, &progress)
-      address = check(device)["TailscaleIPs"].first
-      # tailscale shows its progress only in a terminal, so we give it one.
-      PTY.spawn(@command, "file", "cp", "--update-interval=3s", path, "#{address}:") do |output, _input, pid|
-        text = follow(output, &progress)
-        status = Process.wait2(pid).last
-        pid = nil
-        raise Error, reason(text).gsub(path, "the file").gsub(File.basename(path), "the file") unless status.success?
-      ensure
-        stop(pid) if pid
+      tries = 0
+      begin
+        copy(path, check(device), &progress)
+      rescue Busy
+        raise Error, "#{device.title} is still busy with the last try. Wait a minute." if (tries += 1) >= BUSY_TRIES
+
+        sleep(@busy_pause)
+        retry
       end
     end
 
     private
+
+    def copy(path, peer, &progress)
+      # "file cp" shows 0% all the time when the name has a space or a bracket (seen in 1.104).
+      # So we take the progress from the events of tailscale itself.
+      events = IO.popen([@command, "debug", "watch-ipn"], err: File::NULL)
+      copy = IO.popen([@command, "file", "cp", path, "#{peer['TailscaleIPs'].first}:"], err: %i[child out])
+      text = follow(copy, events, peer, File.basename(path), &progress)
+      copy.close
+      return if $?.success?
+      raise Busy if text.include?("409 Conflict")
+
+      raise Error, reason(text).gsub(path, "the file").gsub(File.basename(path), "the file")
+    ensure
+      [copy, events].each { |command| stop(command) if command && !command.closed? }
+    end
 
     # "Online" stays true for some minutes after a device has gone. So we also ask the
     # device itself, at the address where it receives files.
@@ -78,26 +100,53 @@ module TeleTail
       peers.find { |peer| peer["DNSName"].to_s.downcase.then { |dns| dns.split(".").first == name || dns.chomp(".") == name } }
     end
 
-    # Reads until the command ends. Returns the end of its output.
-    def follow(output)
+    # Reads until the copy ends. Returns the end of its output.
+    def follow(copy, events, peer, name)
       text = +""
+      news = "".b
       percent = nil
       moved_at = clock
+      shown_at = -Float::INFINITY
       loop do
-        if output.wait_readable(1)
-          text << output.readpartial(4096).scrub("")
-          text = text[-2000..] if text.size > 2000
-          now = text.scan(/([\d.]+)%\s+ETA/).last&.first&.to_i
+        ready = IO.select([copy, events].compact, nil, nil, 1)&.first.to_a
+        text << copy.readpartial(4096).scrub("") if ready.include?(copy)
+        if ready.include?(events)
+          chunk = events.read_nonblock(65_536, exception: false)
+          news << chunk if chunk.is_a?(String)
+          events = nil unless chunk # it has ended
+          now = sent(news, peer, name)
           if now && now != percent
             percent = now
             moved_at = clock
-            yield percent if block_given?
+            if block_given? && clock - shown_at >= @interval
+              shown_at = clock
+              yield percent
+            end
           end
         end
-        raise Error, "the device stopped answering at #{percent || 0}%" if clock - moved_at > @stall_limit
+        next if clock - moved_at <= @stall_limit
+
+        # Without any events we do not know whether it moves, so we ask the device.
+        raise Error, "the device stopped answering at #{format('%.2f', percent || 0)}%" if percent || !answers?(peer, tries: 3)
+
+        moved_at = clock
       end
-    rescue Errno::EIO, EOFError # the command has ended
+    rescue EOFError # the copy has ended
       text
+    end
+
+    # Takes the complete events out of the text. Returns the last percentage in them, or nil.
+    def sent(news, peer, name)
+      percent = nil
+      while (event = news.slice!(/\A.*?^}\n/m))
+        files = JSON.parse(event[event.index("{")..].force_encoding("UTF-8"))["OutgoingFiles"].to_a
+        # An older try with the same name can still be in the list. The newest is the last.
+        file = files.reverse.find { |entry| entry["PeerID"] == peer["ID"] && URI.decode_uri_component(entry["Name"]).b == name.b }
+        percent = file["Sent"] * 100.0 / file["DeclaredSize"] if file && !file["Finished"] && file["DeclaredSize"].to_i.positive?
+      end
+      percent
+    rescue JSON::ParserError, ArgumentError
+      nil
     end
 
     def reason(text)
@@ -105,11 +154,12 @@ module TeleTail
       line || "tailscale gave no reason"
     end
 
-    def stop(pid)
-      Process.kill("KILL", pid)
-      Process.wait(pid)
-    rescue Errno::ESRCH, Errno::ECHILD
+    def stop(command)
+      Process.kill("KILL", command.pid)
+    rescue Errno::ESRCH
       nil # already gone
+    ensure
+      command.close
     end
 
     def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
