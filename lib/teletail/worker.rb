@@ -38,6 +38,7 @@ module TeleTail
       end
     end
 
+    # An error never names the file or the link.
     def run(job)
       job.status.show("🔎 Checking: #{title(job.file)}")
       job = job.with(file: @web.check(job.file)) if job.file.is_a?(Link)
@@ -83,11 +84,10 @@ module TeleTail
       end
       FileUtils.rm_rf(File.dirname(path))
       @logger.info("Delivered to #{job.device.id}")
-      job.status.finish("✅ Delivered to #{label}: #{title(job.file)}")
-      job.status.clear
+      job.status.finish("✅ Delivered to #{label}: #{title(job.file)}", keep: :result)
     rescue Taildrop::Error => e
-      @logger.error("Delivery failed: #{e.message}")
       folder = File.basename(File.dirname(path))
+      @logger.error("Delivery failed: #{e.message}. The file is in #{folder}")
       job.status.finish("❌ Not delivered: #{e.message}\n\nThe file is kept on the home machine in data/staging/#{folder}")
     end
 

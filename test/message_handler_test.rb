@@ -32,8 +32,8 @@ class MessageHandlerTest < Minitest::Test
     @yaml = Tempfile.new("devices")
     @yaml.write("devices:\n  - {id: laptop, label: Laptop, tailscale_name: my-laptop}\n  - {id: tv, tailscale_name: tv}\n")
     @yaml.flush
-    @handler = TeleTail::MessageHandler.new(api: @api, worker: worker, devices: TeleTail::Devices.new(@yaml.path),
-                                            taildrop: self, allowed_ids: [1], logger: SILENT)
+    @handler = TeleTail::MessageHandler.new(api: @api, worker: worker, web: self, background: ->(&work) { work.call }, devices: TeleTail::Devices.new(@yaml.path),
+                                            taildrop: self, settings: self, allowed_ids: [1], logger: SILENT)
   end
 
   def fields(user, **more)
@@ -64,15 +64,39 @@ class MessageHandlerTest < Minitest::Test
     assert_equal [["a.zip", "tv"]], @jobs
   end
 
+  def texts = @api.calls.filter_map { |_name, options| options[:text] }
+  def deleted = @api.calls.filter_map { |name, options| options[:message_id] if name == :delete_message }
+
+  def blank_lines(kind) = kind == :owners ? 1 : 0
+
+  # Stands in for Settings. Only the test that needs it lets the bot's own message go.
+  def keep_seconds(_kind) = @keep || 1000
+
+  # Stands in for WebDownload#check.
+  def check(link)
+    raise TeleTail::WebDownload::Error, "this is a web page, not a file" if link.url.end_with?("/page")
+
+    link.with(name: "a.zip", size: 5_000_000)
+  end
+
+  def test_a_web_page_is_refused_before_the_question
+    @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "https://x.test/page")))
+    assert_equal ["🔎 Checking the link", "❌ Link failed: this is a web page, not a file"], texts
+    assert_equal [7], deleted
+    assert(@api.calls.none? { |_name, options| options[:reply_markup] })
+  end
+
   def test_a_link_works_like_a_file
     message = fields(1, text: "see https://x.test/a.zip.")
     @handler.handle(Telegram::Bot::Types::Message.new(message))
-    assert_match "https://x.test/a.zip\nWhere", @api.calls.last[1][:text]
+    name, options = @api.calls.last
+    assert_equal [:edit_message_text, "📥 a.zip (5.0 MB)\nWhere should it go?"], [name, options[:text]]
+    assert_equal 3, options[:reply_markup][:inline_keyboard].size
     @handler.handle(Telegram::Bot::Types::CallbackQuery.new(
                       id: "q", chat_instance: "c", data: "to:tv", message: fields(1, message_id: 51, reply_to_message: message),
                       from: { id: 1, is_bot: false, first_name: "A" }
                     ))
-    assert_equal [["https://x.test/a.zip", "tv"]], @jobs
+    assert_equal [["link", "tv"]], @jobs
   end
 
   def test_links_in_a_text
@@ -87,29 +111,31 @@ class MessageHandlerTest < Minitest::Test
 
   def test_clear_deletes_the_file_and_the_status
     tap("to:tv")
-    @worker.status.clear(after: 0).join
-    deleted = @api.calls.select { |name, _options| name == :delete_message }
-    assert_equal [7, 50], deleted.map { |_name, options| options[:message_id] }
+    assert_empty deleted
+    @keep = 0
+    @worker.status.finish("done").join
+    assert_equal [7, 50], deleted
   end
 
   def test_devices_by_owner
     File.write(@yaml.path, <<~YAML)
       devices:
         - {id: old, label: Old, tailscale_name: old}
+        - {id: older, label: Older, tailscale_name: older}
         - {id: laptop, label: Laptop, tailscale_name: a, owner: Anu}
         - {id: tv, label: TV, tailscale_name: b, owner: Binu}
         - {id: phone, label: Phone, tailscale_name: c, owner: Anu}
     YAML
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/devices")))
-    expected = "• Anu\n  Laptop: online\n\n  Phone: offline\n\n\n• Binu\n  TV: offline\n\n\n• Old: offline"
-    assert_equal expected, @api.calls.last[1][:text].gsub(TeleTail::MessageHandler::INDENT, "  ")
+    expected = "• Anu\n  Laptop: online\n  Phone: offline\n\n• Binu\n  TV: offline\n\n• Old: offline\n\n• Older: offline"
+    assert_equal expected, texts.last.gsub(TeleTail::MessageHandler::INDENT, "  ")
     send_document(1)
     assert_equal %w[Laptop Phone TV Old], @api.calls.last[1][:reply_markup][:inline_keyboard].flatten.map { |button| button[:text] }.first(4)
   end
 
   def test_start_removes_an_old_keyboard
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/start")))
-    assert_equal [TeleTail::MessageHandler::HELP, { remove_keyboard: true }], @api.calls.last[1].values_at(:text, :reply_markup)
+    assert_equal [TeleTail::MessageHandler::HELP, { remove_keyboard: true }], @api.calls.first[1].values_at(:text, :reply_markup)
   end
 
   # Stands in for Taildrop#online.
@@ -117,13 +143,15 @@ class MessageHandlerTest < Minitest::Test
 
   def test_devices
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/devices")))
-    assert_equal "• Laptop: online\n\n• tv: offline", @api.calls.last[1][:text]
+    assert_equal "• Laptop: online\n\n• tv: offline", texts.last
+    assert_equal [7], deleted
   end
 
   def test_cancel
     tap("cancel")
     assert_empty @jobs
-    assert_equal [:edit_message_text, "✖️ Cancelled: a.zip"], [@api.calls.last[0], @api.calls.last[1][:text]]
+    assert_equal "✖️ Cancelled", texts.last
+    assert_equal [7], deleted
   end
 
   def test_old_buttons
@@ -143,6 +171,6 @@ class MessageHandlerTest < Minitest::Test
   def test_broken_devices_file
     File.write(@yaml.path, "devices: [")
     send_document(1)
-    assert_match "devices.yaml", @api.calls.last[1][:text]
+    assert_match "devices.yaml", texts.last
   end
 end

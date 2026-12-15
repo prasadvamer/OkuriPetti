@@ -46,7 +46,7 @@ module TeleTail
         text = follow(output, &progress)
         status = Process.wait2(pid).last
         pid = nil
-        raise Error, reason(text) unless status.success?
+        raise Error, reason(text).gsub(path, "the file").gsub(File.basename(path), "the file") unless status.success?
       ensure
         stop(pid) if pid
       end

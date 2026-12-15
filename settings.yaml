@@ -1,0 +1,15 @@
+# A change in this file works at once, without a restart.
+
+# How long the messages of the bot stay in the chat, in seconds.
+
+# An error or a cancel
+keep_error_seconds: 10
+
+# "Delivered", and the answers to /start and /devices
+keep_result_seconds: 20
+
+# Empty lines in the /devices list. Whole numbers only, Telegram has no half lines.
+# "owners" is the gap between two • points, also for devices without an owner.
+# "devices" is the gap between the devices of one owner.
+blank_lines_between_owners: 1
+blank_lines_between_devices: 0

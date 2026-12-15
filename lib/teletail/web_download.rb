@@ -102,7 +102,10 @@ module TeleTail
         raise Error, "cannot write the file (disk full)" if e.is_a?(Errno::ENOSPC)
 
         failures = file.pos > before ? 1 : failures + 1
-        raise Error, "the connection was lost (#{e.message})" if failures >= @tries
+        if failures >= @tries
+          # Other messages can contain the address, which must not get into the chat.
+          raise Error, "the connection was lost (#{e.is_a?(Interrupted) ? e.message : e.class.name.split('::').last})"
+        end
 
         @logger.warn("Link: #{e.class}, going on at #{file.pos} bytes")
         sleep(@pause)

@@ -34,7 +34,7 @@ class WorkerTest < Minitest::Test
                   "📤 Sending to Laptop: a.mkv (3.0 GB)", "📤 Sending to Laptop 70%: a.mkv (3.0 GB)",
                   "✅ Delivered to Laptop: a.mkv (3.0 GB)"], texts
     assert_empty Dir.children(@staging)
-    assert @status.cleared
+    assert_equal :result, @status.keep
   end
 
   def test_no_space_means_no_download
@@ -52,10 +52,10 @@ class WorkerTest < Minitest::Test
     texts = run_job(send_file: ->(*) { raise TeleTail::Taildrop::Error, "Laptop is offline" })
     assert_equal "❌ Not delivered: Laptop is offline\n\nThe file is kept on the home machine in data/staging/ab12", texts.last
     assert File.exist?(@path)
-    refute @status.cleared
+    assert_equal :error, @status.keep
   end
 
-  LINK = TeleTail::Link.new(url: "https://x.test/a", name: "https://x.test/a", size: nil)
+  LINK = TeleTail::Link.new(url: "https://x.test/a", name: "link", size: nil)
 
   def test_link
     path = @path
@@ -63,7 +63,7 @@ class WorkerTest < Minitest::Test
     web.define_singleton_method(:check) { |link| link.with(name: "a.zip", size: 5_000_000) }
     web.define_singleton_method(:call) { |_link, &progress| progress.call(1_000_000); path }
     texts = run_job(file: LINK, web: web, download: ->(_) { flunk })
-    assert_equal ["🔎 Checking: https://x.test/a", "⬇️ Downloading: a.zip (5.0 MB)", "⬇️ Downloading 20%: a.zip (5.0 MB)",
+    assert_equal ["🔎 Checking: link", "⬇️ Downloading: a.zip (5.0 MB)", "⬇️ Downloading 20%: a.zip (5.0 MB)",
                   "📤 Sending to Laptop: a.zip (5.0 MB)", "✅ Delivered to Laptop: a.zip (5.0 MB)"], texts
   end
 

@@ -3,12 +3,16 @@ require "telegram/bot"
 module TeleTail
   # One message in the chat that is edited while a job runs.
   class StatusMessage
-    def initialize(api:, chat_id:, logger:, reply_to: nil, message_id: nil)
+    TRIES = 3
+
+    def initialize(api:, chat_id:, settings:, logger:, reply_to: nil, message_id: nil, pause: 3)
       @api = api
       @chat_id = chat_id
+      @settings = settings
       @reply_to = reply_to
       @message_id = message_id # of a message that is already there
       @logger = logger
+      @pause = pause # seconds before another try
     end
 
     # A problem with the status must never stop the job itself.
@@ -31,30 +35,44 @@ module TeleTail
     end
 
     # For the last status of a job, which should not get lost.
-    def finish(text, tries: 3, pause: 3)
-      tries.times do |count|
-        sleep(pause) if count.positive?
+    # keep: :error or :result, how long it stays, see Settings.
+    def finish(text, keep: :error)
+      TRIES.times do |count|
+        sleep(@pause) if count.positive?
         show(text)
         break if @text == text
       end
+      clean_up(keep: keep)
     end
 
-    # Removes the user's message now, and this one after some seconds, so that the result
-    # can still be read. Telegram allows this for messages that are younger than 48 hours.
-    def clear(after: 60)
+    # Leaves nothing in the chat: the user's message goes now, and this one after
+    # some seconds, so that it can still be read. Not earlier, because the button of a question
+    # needs the user's message.
+    def clean_up(keep:)
       delete(@reply_to)
       Thread.new do
-        sleep(after)
+        sleep(@settings.keep_seconds(keep))
         delete(@message_id)
       end
     end
 
     private
 
+    # Telegram allows this for messages that are younger than 48 hours.
     def delete(message_id)
-      @api.delete_message(chat_id: @chat_id, message_id: message_id) if message_id
-    rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
-      @logger.warn("Could not delete a message (#{e.class})")
+      return unless message_id
+
+      tries = 0
+      begin
+        @api.delete_message(chat_id: @chat_id, message_id: message_id)
+      rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
+        refused = e.is_a?(Telegram::Bot::Exceptions::ResponseError) && e.error_code.to_i == 400 # too old or already gone
+        if !refused && (tries += 1) < TRIES
+          sleep(@pause)
+          retry
+        end
+        @logger.warn("Could not delete a message (#{e.class})")
+      end
     end
   end
 end

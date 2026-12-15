@@ -30,7 +30,7 @@ Only Docker is needed. Ruby and the gems live inside the container.
 
 Then send the bot a file or a link and tap a device. One message shows the progress. Files are handled one at a time; the others wait. The queue is lost when the bot restarts.
 
-After the delivery your message is deleted from the chat, and one minute later the bot's message too. When something fails, both stay.
+The chat stays clean. Your message is deleted as soon as the job has ended, in whatever way, and a command as soon as it is answered. The bot's message follows some seconds later. The times, and the gaps in the `/devices` list, are in `settings.yaml`. A change there works at once. The log keeps the errors.
 
 `/devices` shows which devices are online.
 

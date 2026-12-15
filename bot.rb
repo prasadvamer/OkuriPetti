@@ -7,6 +7,7 @@ require "logger"
 require "telegram/bot"
 require_relative "lib/teletail/devices"
 require_relative "lib/teletail/message_handler"
+require_relative "lib/teletail/settings"
 require_relative "lib/teletail/taildrop"
 require_relative "lib/teletail/worker"
 
@@ -23,6 +24,7 @@ logger = Logger.new($stdout, level: level.empty? ? "info" : level)
 logger.formatter = ->(severity, time, _, text) { "#{time.strftime('%F %T')} #{severity.ljust(5)} #{text}\n" }
 logger.warn("ALLOWED_USER_IDS is empty: every message is ignored") if allowed_ids.empty?
 
+settings = TeleTail::Settings.new(File.join(__dir__, "settings.yaml"), logger: logger)
 devices = TeleTail::Devices.new(File.join(__dir__, "devices.yaml"))
 begin
   logger.info("Devices: #{devices.all.map(&:id).join(', ')}")
@@ -38,16 +40,17 @@ bot = Telegram::Bot::Client.new(token, url: api_url, allowed_updates: TeleTail::
 
 taildrop = TeleTail::Taildrop.new
 disk = TeleTail::Disk.new([staging_dir, __dir__])
+web = TeleTail::WebDownload.new(staging_dir: staging_dir, logger: logger, space_left: disk.method(:free))
 worker = TeleTail::Worker.new(
   download: TeleTail::TelegramDownload.new(token: token, api_url: api_url, staging_dir: staging_dir, logger: logger),
-  web: TeleTail::WebDownload.new(staging_dir: staging_dir, logger: logger, space_left: disk.method(:free)),
+  web: web,
   disk: disk,
   taildrop: taildrop,
   logger: logger
 )
 worker.start
-handler = TeleTail::MessageHandler.new(api: bot.api, worker: worker, devices: devices, taildrop: taildrop,
-                                       allowed_ids: allowed_ids, logger: logger)
+handler = TeleTail::MessageHandler.new(api: bot.api, worker: worker, web: web, devices: devices, taildrop: taildrop,
+                                       settings: settings, allowed_ids: allowed_ids, logger: logger)
 
 begin
   logger.info("Connected as @#{bot.api.get_me.username}. Send the bot a file or a link!")

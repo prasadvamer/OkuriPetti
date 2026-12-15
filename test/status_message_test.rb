@@ -1,0 +1,39 @@
+require_relative "test_helper"
+require_relative "../lib/teletail/status_message"
+
+class StatusMessageTest < Minitest::Test
+  # Fails as often as there are errors, then works.
+  def api(*errors)
+    @calls = calls = []
+    Object.new.tap do |api|
+      api.define_singleton_method(:send_message) { |**| Struct.new(:message_id).new(50) }
+      api.define_singleton_method(:delete_message) do |message_id:, **|
+        calls << message_id
+        error = errors.shift
+        raise error if error
+      end
+    end
+  end
+
+  def finish(api) = TeleTail::StatusMessage.new(api: api, chat_id: 1, reply_to: 7, settings: NoWaiting, logger: SILENT, pause: 0).finish("done").join
+
+  def refusal(code)
+    body = JSON.generate(ok: false, error_code: code, description: "x")
+    Telegram::Bot::Exceptions::ResponseError.new(response: Struct.new(:body, :status).new(body, code))
+  end
+
+  def test_tries_again_until_the_message_is_gone
+    finish(api(Faraday::ConnectionFailed.new("x"), refusal(429)))
+    assert_equal [7, 7, 7, 50], @calls
+  end
+
+  def test_a_message_that_is_too_old_is_tried_once
+    finish(api(refusal(400)))
+    assert_equal [7, 50], @calls
+  end
+
+  def test_the_result_goes_after_the_users_message
+    TeleTail::StatusMessage.new(api: api, chat_id: 1, reply_to: 7, settings: NoWaiting, logger: SILENT).finish("done").join
+    assert_equal [7, 50], @calls
+  end
+end

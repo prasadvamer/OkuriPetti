@@ -42,6 +42,7 @@ class TaildropTest < Minitest::Test
     assert_equal "Device (tv) is not in your Tailscale network", failure("tv")
     assert_equal "Device cannot receive files: owned by other user", failure("friend")
     assert_match "not logged in", failure(state: "NeedsLogin")
+    assert_equal "the file: gone", failure(copy: 'printf "/a b.mkv: gone\n"; exit 1')
     assert_equal "no such thing", failure(copy: 'printf "# warning: trying anyway\nno such thing\n"; exit 1')
   end
 
