@@ -31,12 +31,14 @@ module TeleTail
 
     # web: checks a link before we ask for the device.
     # background: runs a block in another thread. The tests run it at once.
+    # refresh: seconds between two updates of the /queue message.
     def initialize(api:, worker:, web:, devices:, taildrop:, storage:, settings:, allowed_ids:, logger:,
-                   background: ->(&work) { Thread.new(&work) })
+                   background: ->(&work) { Thread.new(&work) }, refresh: 3)
       @api = api
       @worker = worker
       @web = web
       @background = background
+      @refresh = refresh
       @devices = devices
       @taildrop = taildrop
       @storage = storage
@@ -46,6 +48,7 @@ module TeleTail
       @answered = {} # questions that already got their tap
       @checked = {} # links with their name, until the device is tapped
       @menus = {} # lists with buttons that go away when nobody taps
+      @menu_lock = Mutex.new # so that an update of /queue cannot replace what came after a tap
     end
 
     # This bot has no command menu. Another program may have set one for the same bot.
@@ -101,34 +104,61 @@ module TeleTail
       files = @storage.all
       return reply(message, "No 📁 File is kept now.") if files.empty?
 
-      numbered(message, files, per_row: 5, head: "📗 Kept files\n✅ already delivered  ❌ not yet",
-                               tail: "Select a file with the numbers below.") do |file|
+      list = numbered(files, per_row: 5, head: "📗 Kept files\n✅ already delivered  ❌ not yet",
+                             tail: "Select a file with the numbers below.") do |file|
         ["#{file.delivered ? '✅' : '❌'} #{Disk.title(file)}", "file:#{file.folder}"]
       end
+      menu(own_status(message), *list)
+      forget(message)
     end
 
     def queue(message)
-      jobs = @worker.jobs
-      return reply(message, "No 📁 File or 🔗 Link is waiting to be sent now.") if jobs.empty?
+      list = queue_list
+      return reply(message, "No 📁 File or 🔗 Link is waiting to be sent now.") unless list
 
-      numbered(message, jobs, per_row: 2, head: "Current Queue", button: " 🛑 Cancel") do |job, step|
+      status = own_status(message)
+      menu(status, *list)
+      forget(message)
+      Thread.new { keep_current(status) }
+    end
+
+    # Returns the text and the buttons, or nil when the queue is empty.
+    def queue_list
+      jobs = @worker.jobs
+      return if jobs.empty?
+
+      numbered(jobs, per_row: 2, head: "Current Queue", button: " 🛑 Cancel") do |job, step|
         [Text.file("#{step || '⏳ Waiting'}:", Disk.title(job.file)), "ask:#{job.id}"]
       end
     end
 
+    # Updates the /queue message until it goes away or shows something else.
+    def keep_current(status)
+      loop do
+        sleep(@refresh)
+        text, buttons = queue_list
+        shown = @menu_lock.synchronize do
+          open?(status).tap { |open| status.show(text, buttons: buttons) if open && text }
+        end
+        break unless shown
+        break close(status) unless text # nothing is left
+      end
+    end
+
+    def open?(status) = @menus[status.message_id].equal?(status)
+
     # The message has the full names, and each button only the number of its line. Telegram
     # cuts and centers the text of a button, so names there are hard to read.
     # The block returns the line and the data of the button.
-    def numbered(message, items, per_row:, head:, tail: nil, button: "")
+    # Returns the text and the buttons.
+    def numbered(items, per_row:, head:, tail: nil, button: "")
       rows = items.first(LIST_LIMIT).each_with_index.map do |item, index|
         line, data = yield item
         number = (index + 1).digits.reverse.map { |digit| "#{digit}\uFE0F\u20E3" }.join # 1️⃣
         ["#{number} #{line}", { text: "#{number}#{button}", callback_data: data }]
       end
       more = "… and #{items.size - LIST_LIMIT} more" if items.size > LIST_LIMIT
-      menu(own_status(message), [head, *rows.map(&:first), more, tail].compact.join("\n\n"),
-           rows.map(&:last).each_slice(per_row).to_a)
-      forget(message)
+      [[head, *rows.map(&:first), more, tail].compact.join("\n\n"), rows.map(&:last).each_slice(per_row).to_a]
     end
 
     def cancel(message)
@@ -149,16 +179,18 @@ module TeleTail
 
     # Shows a list with buttons, which goes away when nobody taps one.
     def menu(status, text, buttons)
-      status.show(text, buttons: buttons)
-      @menus[status.message_id] = status
+      @menu_lock.synchronize do
+        status.show(text, buttons: buttons)
+        @menus[status.message_id] = status
+      end
       Thread.new do
         sleep(@settings.keep_seconds(:list))
-        close(status) if @menus[status.message_id].equal?(status)
+        close(status) if open?(status)
       end
     end
 
     def close(status)
-      @menus.delete(status.message_id)
+      @menu_lock.synchronize { @menus.delete(status.message_id) }
       status.remove
     end
 

@@ -40,7 +40,7 @@ class MessageHandlerTest < Minitest::Test
     @yaml.write("devices:\n  - {id: laptop, label: Laptop, tailscale_name: my-laptop}\n  - {id: tv, tailscale_name: tv}\n")
     @yaml.flush
     @handler = TeleTail::MessageHandler.new(api: @api, worker: worker, web: self, background: ->(&work) { work.call }, devices: TeleTail::Devices.new(@yaml.path),
-                                            taildrop: self, storage: @storage, settings: self, allowed_ids: [1], logger: SILENT)
+                                            taildrop: self, storage: @storage, settings: self, allowed_ids: [1], logger: SILENT, refresh: 0.05)
   end
 
   def teardown = FileUtils.rm_rf(@staging)
@@ -230,6 +230,29 @@ class MessageHandlerTest < Minitest::Test
     tap("stop:22", file: false)
     assert_equal ["22"], @worker.cancelled
     assert_includes deleted, 50
+  end
+
+  def test_the_queue_message_stays_current
+    file = TeleTail::IncomingFile.new(id: "x", name: "a", size: 5)
+    job = Job.new("11", file, Struct.new(:title).new("TV"))
+    @worker.list = [[job, "📤 Sending to TV 0.10%"]]
+    command("/queue")
+    @worker.list = [[job, "📤 Sending to TV 0.20%"]]
+    wait_until { texts.last == "Current Queue\n\n1️⃣ 📤 Sending to TV 0.20%:\na (5 B)" }
+    assert_equal :edit_message_text, @api.calls.last[0]
+    assert_equal [["1️⃣ 🛑 Cancel", "ask:11"]], buttons
+
+    tap("ask:11", file: false) # the question must not be replaced by the list
+    @worker.list = [[job, "📤 Sending to TV 0.30%"]]
+    sleep 0.2
+    assert_match "Cancel this one?", texts.last
+  end
+
+  def test_the_queue_message_goes_away_when_all_is_done
+    @worker.list = [[Job.new("11", TeleTail::IncomingFile.new(id: "x", name: "a", size: 5), nil), "x"]]
+    command("/queue")
+    @worker.list = []
+    wait_until { deleted.include?(50) }
   end
 
   def test_a_long_queue_fits_into_one_message
