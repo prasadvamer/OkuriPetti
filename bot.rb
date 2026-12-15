@@ -37,9 +37,11 @@ Telegram::Bot.configure { |config| config.connection_timeout = 30 }
 bot = Telegram::Bot::Client.new(token, url: api_url, allowed_updates: TeleTail::MessageHandler::UPDATES)
 
 taildrop = TeleTail::Taildrop.new
+disk = TeleTail::Disk.new([staging_dir, __dir__])
 worker = TeleTail::Worker.new(
   download: TeleTail::TelegramDownload.new(token: token, api_url: api_url, staging_dir: staging_dir, logger: logger),
-  disk: TeleTail::Disk.new([staging_dir, __dir__]),
+  web: TeleTail::WebDownload.new(staging_dir: staging_dir, logger: logger, space_left: disk.method(:free)),
+  disk: disk,
   taildrop: taildrop,
   logger: logger
 )
@@ -48,7 +50,8 @@ handler = TeleTail::MessageHandler.new(api: bot.api, worker: worker, devices: de
                                        allowed_ids: allowed_ids, logger: logger)
 
 begin
-  logger.info("Connected as @#{bot.api.get_me.username}. Send the bot a file!")
+  logger.info("Connected as @#{bot.api.get_me.username}. Send the bot a file or a link!")
+  handler.remove_menu
   bot.listen { |message| handler.handle(message) }
 rescue Telegram::Bot::Exceptions::ResponseError => e
   abort "Telegram rejected BOT_TOKEN. Check it in .env." if [401, 404].include?(e.error_code.to_i)

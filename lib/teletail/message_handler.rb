@@ -1,5 +1,6 @@
 require_relative "devices"
 require_relative "incoming_file"
+require_relative "link"
 require_relative "status_message"
 require_relative "taildrop"
 
@@ -7,8 +8,14 @@ module TeleTail
   # Decides what to do with each Telegram message and each pressed button.
   class MessageHandler
     UPDATES = %w[message callback_query].freeze
-    HELP = "Forward me a file of any size and choose a device. /devices shows who is online.".freeze
-    OLD_BUTTON = "This button is old. Forward the file again.".freeze
+    HELP = <<~TEXT.freeze
+      Send me one of these and choose a device:
+      📎 a file of any size
+      🔗 a direct download link (https://...)
+
+      /devices shows who is online.
+    TEXT
+    OLD_BUTTON = "This button is old. Send the file or link again.".freeze
     CANCEL = "cancel".freeze
     DEVICE = "to:".freeze
 
@@ -20,6 +27,13 @@ module TeleTail
       @allowed_ids = allowed_ids
       @logger = logger
       @answered = {} # questions that already got their tap
+    end
+
+    # This bot has no command menu. Another program may have set one for the same bot.
+    def remove_menu
+      @api.delete_my_commands
+    rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
+      @logger.warn("Could not remove the command menu (#{e.class})")
     end
 
     def handle(update)
@@ -37,16 +51,19 @@ module TeleTail
     private
 
     def message(message)
-      if (file = IncomingFile.from_message(message))
+      if (file = source(message))
         ask(message, file)
       elsif message.text.to_s.start_with?("/devices")
         reply(message, device_list)
       else
-        reply(message, HELP)
+        # Also removes the buttons that another program left at the bottom of the chat.
+        reply(message, HELP, reply_markup: { remove_keyboard: true })
       end
     rescue Devices::Error, Taildrop::Error => e
       reply(message, "❌ #{e.message}")
     end
+
+    def source(message) = IncomingFile.from_message(message) || Link.from_message(message)
 
     # The question is a reply to the file. So the button brings the file back with it,
     # and it still works after a restart of the bot.
@@ -59,10 +76,11 @@ module TeleTail
 
     def button(query)
       question = query.message
-      file = IncomingFile.from_message(question.reply_to_message) if question.respond_to?(:reply_to_message) && question.reply_to_message
+      file = source(question.reply_to_message) if question.respond_to?(:reply_to_message) && question.reply_to_message
       return answer(query, OLD_BUTTON) unless file
 
-      status = StatusMessage.new(api: @api, chat_id: question.chat.id, message_id: question.message_id, logger: @logger)
+      status = StatusMessage.new(api: @api, chat_id: question.chat.id, message_id: question.message_id,
+                                 reply_to: question.reply_to_message.message_id, logger: @logger)
       device = @devices.find(query.data.delete_prefix(DEVICE)) unless query.data == CANCEL
       return answer(query, OLD_BUTTON) unless device || query.data == CANCEL
 
@@ -78,7 +96,7 @@ module TeleTail
     end
 
     def device_list
-      @taildrop.online(@devices.all).map { |device, online| "#{online ? '🟢' : '⚪️'} #{device.label}" }.join("\n")
+      @taildrop.online(@devices.all).map { |device, online| "#{device.label}: #{online ? 'online' : 'offline'}" }.join("\n\n")
     end
 
     # Telegram refuses the answer when the tap is too old. That must not stop the job.
@@ -88,6 +106,6 @@ module TeleTail
       @logger.warn("Could not answer a button (#{e.class})")
     end
 
-    def reply(message, text) = @api.send_message(chat_id: message.chat.id, text: text)
+    def reply(message, text, **options) = @api.send_message(chat_id: message.chat.id, text: text, **options)
   end
 end

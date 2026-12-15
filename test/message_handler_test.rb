@@ -23,12 +23,17 @@ class MessageHandlerTest < Minitest::Test
     @jobs = []
     jobs = @jobs
     worker = Object.new
-    worker.define_singleton_method(:add) { |file, device, _status| jobs << [file.name, device.id] }
+    worker.define_singleton_method(:add) do |file, device, status|
+      jobs << [file.name, device.id]
+      @status = status
+    end
+    worker.define_singleton_method(:status) { @status }
+    @worker = worker
     @yaml = Tempfile.new("devices")
     @yaml.write("devices:\n  - {id: laptop, label: Laptop, tailscale_name: my-laptop}\n  - {id: tv, tailscale_name: tv}\n")
     @yaml.flush
     @handler = TeleTail::MessageHandler.new(api: @api, worker: worker, devices: TeleTail::Devices.new(@yaml.path),
-                                            taildrop: nil, allowed_ids: [1], logger: SILENT)
+                                            taildrop: self, allowed_ids: [1], logger: SILENT)
   end
 
   def fields(user, **more)
@@ -57,6 +62,47 @@ class MessageHandlerTest < Minitest::Test
   def test_a_tap_starts_one_job_also_when_tapped_twice
     2.times { tap("to:tv") }
     assert_equal [["a.zip", "tv"]], @jobs
+  end
+
+  def test_a_link_works_like_a_file
+    message = fields(1, text: "see https://x.test/a.zip.")
+    @handler.handle(Telegram::Bot::Types::Message.new(message))
+    assert_match "https://x.test/a.zip\nWhere", @api.calls.last[1][:text]
+    @handler.handle(Telegram::Bot::Types::CallbackQuery.new(
+                      id: "q", chat_instance: "c", data: "to:tv", message: fields(1, message_id: 51, reply_to_message: message),
+                      from: { id: 1, is_bot: false, first_name: "A" }
+                    ))
+    assert_equal [["https://x.test/a.zip", "tv"]], @jobs
+  end
+
+  def test_links_in_a_text
+    { "Get (https://x.test/a_(1).zip)" => "https://x.test/a_(1).zip", "(https://x.test/a)" => "https://x.test/a",
+      "HTTP://x.test/സിനിമ.mkv ok" => "HTTP://x.test/സിനിമ.mkv" }.each do |text, url|
+      assert_equal url, TeleTail::Link.from_message(Telegram::Bot::Types::Message.new(fields(1, text: text))).url
+    end
+    hidden = fields(1, text: "here", entities: [{ type: "text_link", offset: 0, length: 4, url: "https://x.test/b" }])
+    assert_equal "https://x.test/b", TeleTail::Link.from_message(Telegram::Bot::Types::Message.new(hidden)).url
+    assert_nil TeleTail::Link.from_message(Telegram::Bot::Types::Message.new(fields(1, text: "ftp://x hello")))
+  end
+
+  def test_clear_deletes_the_file_and_the_status
+    tap("to:tv")
+    @worker.status.clear(after: 0).join
+    deleted = @api.calls.select { |name, _options| name == :delete_message }
+    assert_equal [7, 50], deleted.map { |_name, options| options[:message_id] }
+  end
+
+  def test_start_removes_an_old_keyboard
+    @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/start")))
+    assert_equal [TeleTail::MessageHandler::HELP, { remove_keyboard: true }], @api.calls.last[1].values_at(:text, :reply_markup)
+  end
+
+  # Stands in for Taildrop#online.
+  def online(devices) = devices.to_h { |device| [device, device.id == "laptop"] }
+
+  def test_devices
+    @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/devices")))
+    assert_equal "Laptop: online\n\ntv: offline", @api.calls.last[1][:text]
   end
 
   def test_cancel

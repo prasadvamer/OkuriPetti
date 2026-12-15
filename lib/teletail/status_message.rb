@@ -16,7 +16,7 @@ module TeleTail
     def show(text, buttons: nil)
       return if text == @text
 
-      options = { chat_id: @chat_id, text: text }
+      options = { chat_id: @chat_id, text: text, link_preview_options: { is_disabled: true } }
       options[:reply_markup] = { inline_keyboard: buttons } if buttons
       if @message_id
         @api.edit_message_text(message_id: @message_id, **options)
@@ -37,6 +37,24 @@ module TeleTail
         show(text)
         break if @text == text
       end
+    end
+
+    # Removes the user's message now, and this one after some seconds, so that the result
+    # can still be read. Telegram allows this for messages that are younger than 48 hours.
+    def clear(after: 60)
+      delete(@reply_to)
+      Thread.new do
+        sleep(after)
+        delete(@message_id)
+      end
+    end
+
+    private
+
+    def delete(message_id)
+      @api.delete_message(chat_id: @chat_id, message_id: message_id) if message_id
+    rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
+      @logger.warn("Could not delete a message (#{e.class})")
     end
   end
 end

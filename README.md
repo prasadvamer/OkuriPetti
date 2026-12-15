@@ -1,8 +1,8 @@
 # TeleTail
 
-Forward a file to a private Telegram bot and it lands on one of your own devices. Files can be larger than 3 GB.
+Give a file or a download link to a private Telegram bot and the file lands on one of your own devices. Files can be larger than 3 GB.
 
-Status: **M2**. Forward a file, tap a device, and the bot downloads the file and sends it there with Tailscale.
+Forward a file or send an HTTP(S) download link, tap a device, and the bot downloads the file and sends it there with Tailscale.
 
 ## Setup
 
@@ -28,9 +28,15 @@ Only Docker is needed. Ruby and the gems live inside the container.
 
 5. Log in to Tailscale, see below.
 
-Then forward a file to the bot and tap a device. One message shows the progress. Files are handled one at a time; the others wait. The queue is lost when the bot restarts.
+Then send the bot a file or a link and tap a device. One message shows the progress. Files are handled one at a time; the others wait. The queue is lost when the bot restarts.
+
+After the delivery your message is deleted from the chat, and one minute later the bot's message too. When something fails, both stay.
 
 `/devices` shows which devices are online.
+
+### Links
+
+The link must lead to the file itself, not to a page with a download button, and must work without a login. When the connection is lost, the bot continues where it stopped if the server allows that.
 
 ## Tailscale login
 

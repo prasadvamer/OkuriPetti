@@ -1,15 +1,18 @@
 require "fileutils"
 require_relative "disk"
 require_relative "taildrop"
+require_relative "link"
 require_relative "telegram_download"
+require_relative "web_download"
 
 module TeleTail
   # Runs the jobs one after the other.
   class Worker
     Job = Data.define(:file, :device, :status)
 
-    def initialize(download:, disk:, taildrop:, logger:)
+    def initialize(download:, web:, disk:, taildrop:, logger:)
       @download = download
+      @web = web
       @disk = disk
       @taildrop = taildrop
       @logger = logger
@@ -36,8 +39,13 @@ module TeleTail
     end
 
     def run(job)
+      job.status.show("🔎 Checking: #{title(job.file)}")
+      job = job.with(file: @web.check(job.file)) if job.file.is_a?(Link)
       path = fetch(job)
       deliver(path, job) if path
+    rescue WebDownload::Error => e
+      @logger.error("Link failed: #{e.message}")
+      job.status.finish("❌ Link failed: #{e.message}")
     rescue StandardError => e
       @logger.error("#{e.class} in #{e.backtrace&.first}")
       job.status.finish("❌ Failed: unexpected error, see the log")
@@ -49,10 +57,9 @@ module TeleTail
     def fetch(job)
       file = job.file
       percent = nil
-      job.status.show("🔎 Checking: #{title(file)}")
       @disk.check(file.size) if file.size
       job.status.show("⬇️ Downloading: #{title(file)}")
-      path = @download.call(file) do |bytes|
+      path = (file.is_a?(Link) ? @web : @download).call(file) do |bytes|
         percent = [bytes * 100 / file.size, 99].min if file.size&.positive?
         job.status.show("⬇️ Downloading #{percent ? "#{percent}%" : Disk.human(bytes)}: #{title(file)}")
       end
@@ -61,7 +68,7 @@ module TeleTail
     rescue Disk::NotEnoughSpace => e
       job.status.finish("❌ #{e.message}")
       nil
-    rescue TelegramDownload::Error => e
+    rescue TelegramDownload::Error, WebDownload::Error => e
       @logger.error("Download failed: #{e.message}")
       job.status.finish("❌ Download failed#{" at #{percent}%" if percent}: #{e.message}")
       nil
@@ -77,6 +84,7 @@ module TeleTail
       FileUtils.rm_rf(File.dirname(path))
       @logger.info("Delivered to #{job.device.id}")
       job.status.finish("✅ Delivered to #{label}: #{title(job.file)}")
+      job.status.clear
     rescue Taildrop::Error => e
       @logger.error("Delivery failed: #{e.message}")
       folder = File.basename(File.dirname(path))
