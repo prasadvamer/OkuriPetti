@@ -46,7 +46,7 @@ All texts, icons and buttons of the bot are in `message_formats.yml`, with a sam
 | Command | What it does |
 | --- | --- |
 | `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. |
-| `/status` | Shows what is running and waiting, and stays current. Each one has a cancel button, which asks before it stops anything. A file that was already downloaded completely stays in `/files`. |
+| `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current. Each one has a cancel button, which asks before it stops anything. A file that was already downloaded completely stays in `/files`. |
 | `/devices` | Shows the connected devices and their status. |
 | `/retry` | Tries the last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
 
@@ -97,7 +97,7 @@ Nothing to set up. Files arrive in Downloads.
 
 ## Downloaded files
 
-They are in `data/staging`, each in its own folder. The bot deletes a file 6 hours after its last delivery, or after 24 hours when it was never delivered. Both times are in `settings.yaml`.
+They are in `data/staging`, each in its own folder. The bot deletes a file some hours after its last delivery, or after its download when it was never delivered. Both times are in `settings.yaml`, and `/files` shows how long each file still stays.
 
 The rest of `data` belongs to the Bot API server. One folder there has the bot token in its name, so do not share `data`. Git and the Docker build ignore it.
 

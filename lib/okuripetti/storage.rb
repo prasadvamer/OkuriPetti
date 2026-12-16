@@ -5,7 +5,8 @@ module OkuriPetti
   # They stay for some hours, so that they can be sent to another device or sent again.
   class Storage
     # delivered: at least one device has the file. devices: the names of those that we know.
-    Kept = Data.define(:path, :name, :size, :delivered, :devices) do
+    # until: when sweep may delete the file.
+    Kept = Data.define(:path, :name, :size, :delivered, :devices, :until) do
       def initialize(devices: [], **others) = super
 
       def folder = File.basename(File.dirname(path))
@@ -46,8 +47,8 @@ module OkuriPetti
     # in_use: paths that a waiting job still needs.
     def sweep(in_use: [])
       folders.each do |folder|
-        file, time = kept(folder)
-        next if file && (in_use.include?(file.path) || !old?(time, file.delivered ? :delivered : :failed))
+        file, = kept(folder)
+        next if file && (in_use.include?(file.path) || Time.now < file.until)
 
         delete(folder)
         @logger.info("Deleted the old file in #{folder}")
@@ -70,15 +71,16 @@ module OkuriPetti
       path = File.join(dir, name)
       mark = File.join(dir, MARK)
       delivered = File.exist?(mark)
+      time = File.mtime(delivered ? mark : dir)
       [Kept.new(path: path, name: name, size: File.size(path), delivered: delivered,
-                devices: delivered ? lines(mark) : []), File.mtime(delivered ? mark : dir)]
+                devices: delivered ? lines(mark) : [], until: time + keep_time(delivered ? :delivered : :failed)), time]
     rescue Errno::ENOENT
       nil # just deleted
     end
 
     def lines(mark) = File.read(mark, encoding: "UTF-8").split("\n")
 
-    def old?(time, kind) = Time.now - time >= @settings.keep_hours(kind) * 3600
+    def keep_time(kind) = @settings.keep_hours(kind) * 3600
 
     # The server goes on with a download when the bot was stopped or gave up, and keeps the
     # file. Nobody will ask for it any more. The paths contain the bot token, so never log them.
@@ -87,7 +89,7 @@ module OkuriPetti
 
       Dir.glob(File.join(@server_dirs, "*")).each do |path|
         stat = File.lstat(path)
-        File.delete(path) if stat.file? && old?([stat.mtime, stat.ctime].max, :failed)
+        File.delete(path) if stat.file? && Time.now - [stat.mtime, stat.ctime].max >= keep_time(:failed)
       rescue Errno::ENOENT
         nil
       end

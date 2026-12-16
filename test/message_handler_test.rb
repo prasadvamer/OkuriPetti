@@ -51,7 +51,7 @@ class MessageHandlerTest < Minitest::Test
     @yaml.write("devices:\n  - {id: laptop, label: Laptop, tailscale_name: my-laptop}\n  - {id: tv, tailscale_name: tv}\n")
     @yaml.flush
     @handler = OkuriPetti::MessageHandler.new(api: @api, worker: worker, web: self, background: ->(&work) { work.call }, devices: OkuriPetti::Devices.new(@yaml.path),
-                                            taildrop: self, storage: @storage, settings: self, allowed_ids: [1], logger: SILENT, refresh: 0.05)
+                                            taildrop: self, storage: @storage, disk: self, settings: self, allowed_ids: [1], logger: SILENT, refresh: 0.05)
   end
 
   def teardown = FileUtils.rm_rf(@staging)
@@ -114,6 +114,9 @@ class MessageHandlerTest < Minitest::Test
 
   # Stands in for Settings. Only the test that needs it lets the bot's own message go.
   def keep_seconds(_kind) = @keep || 1000
+
+  # Stands in for Disk.
+  def free = @broken_disk ? raise("df failed") : 136_000_000_000
 
   # Stands in for WebDownload#check.
   def check(link)
@@ -224,7 +227,7 @@ class MessageHandlerTest < Minitest::Test
     @storage.delivered(path, "TV")
     command("/files")
     assert_equal [["1️⃣", "file:ab12cd34"]], buttons
-    list = "📗 Downloaded files\n\n1️⃣ a.zip (1 B)\n  ✅ Anu's Laptop\n  ✅ TV\n\nSelect a file with the numbers below."
+    list = "📗 Downloaded files\n\n1️⃣ a.zip (1 B) · 6h left\n  ✅ Anu's Laptop\n  ✅ TV\n\nSelect a file with the numbers below."
     assert_equal list, texts.last.gsub(OkuriPetti::MessageHandler::INDENT, "  ")
     assert_equal [7], deleted
     refute @api.calls.first[1].key?(:reply_parameters)
@@ -239,7 +242,7 @@ class MessageHandlerTest < Minitest::Test
     path = keep("ab12cd34", "Some_Film.2026-x264.mkv")
     command("/files")
     shown = @api.calls.filter_map { |_name, options| options[:text] }.last
-    assert_includes shown, "1️⃣ Some_\u200BFilm.\u200B2026-\u200Bx264.\u200Bmkv (1 B)"
+    assert_includes shown, "1️⃣ Some_\u200BFilm.\u200B2026-\u200Bx264.\u200Bmkv (1 B) · 24h left"
     tap("send:ab12cd34:tv", file: false)
     assert_equal [["Some_Film.2026-x264.mkv", "tv", path]], @jobs # the file itself keeps its name
   end
@@ -249,7 +252,22 @@ class MessageHandlerTest < Minitest::Test
     File.write(File.join(File.dirname(keep("ab12cd35", "old.zip")), ".delivered"), "") # sent by an older version
     command("/files")
     lines = texts.last.gsub(OkuriPetti::MessageHandler::INDENT, "  ").split("\n\n")
-    assert_equal ["new.zip (1 B)", "old.zip (1 B)\n  ✅ Sent"], lines[1..2].map { |line| line.split(" ", 2).last }.sort
+    assert_equal ["new.zip (1 B) · 24h left", "old.zip (1 B) · 6h left\n  ✅ Sent"], lines[1..2].map { |line| line.split(" ", 2).last }.sort
+  end
+
+  def test_the_time_that_is_left
+    dir = File.dirname(keep("ab12cd34", "a.zip"))
+    { 0 => "24h", 3 => "21h", 22.6 => "1h", 23.5 => "30 min", 30 => "0 min" }.each do |hours, left|
+      FileUtils.touch(dir, mtime: Time.now - hours * 3600)
+      command("/files")
+      assert_includes texts.last, "a.zip (1 B) · #{left} left\n"
+    end
+  end
+
+  def test_status_without_the_free_space
+    @broken_disk = true
+    command("/status")
+    assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.", texts.last
   end
 
   def test_delete_a_kept_file
@@ -279,12 +297,12 @@ class MessageHandlerTest < Minitest::Test
 
   def test_queue
     command("/status")
-    assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.", texts.last
+    assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.\n\n💾 136 GB free", texts.last
     file = OkuriPetti::IncomingFile.new(id: "x", name: "a.mkv", size: 5)
     tv = Struct.new(:title).new("TV")
     @worker.list = [[Job.new("11", file, tv), "⬇️ 42.00%: 2 B / 5 B\na.mkv"], [Job.new("22", file.with(name: "b"), tv), nil]]
     command("/status")
-    assert_equal "Current Queue\n\n1️⃣ ⬇️ 42.00%: 2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting:\nb (5 B)", texts.last
+    assert_equal "Current Queue\n\n1️⃣ ⬇️ 42.00%: 2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting:\nb (5 B)\n\n💾 136 GB free", texts.last
     assert_equal ["1️⃣ 🛑 Cancel", "2️⃣ 🛑 Cancel"], buttons.map(&:first)
     assert_equal %w[ask:11 ask:22], buttons.map(&:last)
     tap("ask:22", file: false)
@@ -302,7 +320,7 @@ class MessageHandlerTest < Minitest::Test
     @worker.list = [[job, "📤 Sending to TV 0.10%:\na"]]
     command("/status")
     @worker.list = [[job, "📤 Sending to TV 0.20%:\na"]]
-    wait_until { texts.last == "Current Queue\n\n1️⃣ 📤 Sending to TV 0.20%:\na" }
+    wait_until { texts.last == "Current Queue\n\n1️⃣ 📤 Sending to TV 0.20%:\na\n\n💾 136 GB free" }
     assert_equal :edit_message_text, @api.calls.last[0]
     assert_equal [["1️⃣ 🛑 Cancel", "ask:11"]], buttons
 
@@ -324,7 +342,7 @@ class MessageHandlerTest < Minitest::Test
     @worker.list = [[Job.new("ab12cd34", file, Struct.new(:title).new("Some long device name")), nil]] * 20
     command("/status")
     assert_operator texts.last.size, :<, 4096
-    assert texts.last.end_with?("… and 5 more")
+    assert texts.last.end_with?("… and 5 more\n\n💾 136 GB free")
     assert_equal 15, buttons.size
     assert_equal 8, @api.calls.reverse.find { |_, options| options[:reply_markup] }[1][:reply_markup][:inline_keyboard].size
     assert buttons[11][0].start_with?("1️⃣2️⃣ 🛑")

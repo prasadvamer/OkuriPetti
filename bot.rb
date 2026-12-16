@@ -56,7 +56,7 @@ worker = OkuriPetti::Worker.new(
 )
 worker.start
 handler = OkuriPetti::MessageHandler.new(api: bot.api, worker: worker, web: web, devices: devices, taildrop: taildrop,
-                                       storage: storage, settings: settings, allowed_ids: allowed_ids, logger: logger)
+                                       storage: storage, disk: disk, settings: settings, allowed_ids: allowed_ids, logger: logger)
 
 begin
   logger.info("Connected as @#{bot.api.get_me.username}. Send the bot a file or a link!")

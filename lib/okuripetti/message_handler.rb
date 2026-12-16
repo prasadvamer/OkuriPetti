@@ -23,7 +23,7 @@ module OkuriPetti
     # web: checks a link before it gets into the queue.
     # background: runs a block in another thread. The tests run it at once.
     # refresh: seconds between two updates of the /status message.
-    def initialize(api:, worker:, web:, devices:, taildrop:, storage:, settings:, allowed_ids:, logger:,
+    def initialize(api:, worker:, web:, devices:, taildrop:, storage:, disk:, settings:, allowed_ids:, logger:,
                    background: ->(&work) { Thread.new(&work) }, refresh: 3)
       @api = api
       @worker = worker
@@ -33,6 +33,7 @@ module OkuriPetti
       @devices = devices
       @taildrop = taildrop
       @storage = storage
+      @disk = disk
       @settings = settings
       @allowed_ids = allowed_ids
       @logger = logger
@@ -96,7 +97,7 @@ module OkuriPetti
       return reply(message, Formats.text("files.empty")) if files.empty?
 
       list = numbered(files, per_row: 5, head: Formats.text("files.head"), tail: Formats.text("files.tail")) do |file, number|
-        [Formats.text("files.file", number: number, title: Disk.title(file), devices: sent_to(file)), "file:#{file.folder}"]
+        [Formats.text("files.file", number: number, title: Disk.title(file), left: time_left(file), devices: sent_to(file)), "file:#{file.folder}"]
       end
       menu(own_status(message), *list)
       forget(message)
@@ -110,9 +111,17 @@ module OkuriPetti
       names.map { |name| Formats.text("files.device", indent: INDENT, device: name) }.join("\n")
     end
 
+    # "5h left". A file that is too old can still wait for the end of a download.
+    def time_left(file)
+      seconds = [file.until - Time.now, 0].max
+      return Formats.text("files.minutes_left", minutes: (seconds / 60).ceil) if seconds <= 59 * 60
+
+      Formats.text("files.hours_left", hours: (seconds / 3600).round.clamp(1..))
+    end
+
     def status(message)
       list = queue_list
-      return reply(message, Formats.text("status.empty")) unless list
+      return reply(message, [Formats.text("status.empty"), storage_line].compact.join("\n\n")) unless list
 
       status = own_status(message)
       menu(status, *list)
@@ -125,10 +134,17 @@ module OkuriPetti
       jobs = @worker.jobs
       return if jobs.empty?
 
-      numbered(jobs, per_row: 2, head: Formats.text("status.head"), button: "buttons.cancel_number") do |(job, step), number|
+      numbered(jobs, per_row: 2, head: Formats.text("status.head"), tail: storage_line, button: "buttons.cancel_number") do |(job, step), number|
         values = step ? { step: step } : { title: Disk.title(job.file) }
         [Formats.text(step ? "status.running" : "status.waiting", number: number, **values), "ask:#{job.id}"]
       end
+    end
+
+    def storage_line
+      Formats.text("status.storage", free: Disk.human(@disk.free))
+    rescue StandardError => e
+      @logger.warn("Could not read the free space (#{e.class})")
+      nil # the list matters more
     end
 
     # Updates the /status message until it goes away or shows something else.

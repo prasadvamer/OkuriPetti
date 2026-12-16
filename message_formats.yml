@@ -185,19 +185,24 @@ commands:
 #
 # 📗 Downloaded files
 #
-# 1️⃣ movie.mkv (4.5 GB)
+# 1️⃣ movie.mkv (4.5 GB) · 5h left
 #     ✅ Anu's Laptop
 #     ✅ TV
 #
-# 2️⃣ song.mp3 (8.0 MB)
+# 2️⃣ song.mp3 (8.0 MB) · 40 min left
 #
 # Select a file with the numbers below.
 files:
   head: "📗 Downloaded files"
+  # {left} is "hours_left" or "minutes_left" from below.
   # {devices} is a "device" line from below for each device that has the file.
   file: |
-    {number} {title}[
+    {number} {title} · {left}[
     {devices}]
+  # How long until the bot deletes the file. The hours are set in settings.yaml.
+  hours_left: "{hours}h left"
+  # When: it is less than an hour.
+  minutes_left: "{minutes} min left"
   # {indent} is a wide space.
   device: "{indent}✅ {device}"
   # When: the file was sent, but the bot did not write down to which device.
@@ -227,6 +232,8 @@ kept_file: |
 #
 # 2️⃣ ⏳ Waiting:
 # song.mp3 (8.0 MB)
+#
+# 💾 136 GB free
 status:
   head: "Current Queue"
   # {step} is "checking", "downloading" or "sending" from above, without the question.
@@ -236,6 +243,8 @@ status:
     {title}
   # When: nothing runs or waits.
   empty: "No 📁 File or 🔗 Link is waiting to be sent now."
+  # The last line, also when nothing runs or waits. The space on the machine where the bot runs.
+  storage: "💾 {free} free"
 
 # When: you tap a cancel button in /status.
 #
