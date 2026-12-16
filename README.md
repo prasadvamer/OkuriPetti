@@ -30,7 +30,14 @@ Only Docker is needed. Ruby and the gems live inside the container.
 
 5. Log in to Tailscale, see below.
 
-Then send the bot a file or a link and tap a device. One message shows the progress. Files are handled one at a time; the others wait. The queue is lost when the bot restarts.
+Then send the bot a file or a link. The download starts at once, and the same message shows the progress and asks for the device. You can tap a device while it waits or downloads, or not at all:
+
+- The files are downloaded one after the other, in the order in which you sent them.
+- With a device, the file is sent as soon as it is downloaded, and then the next download starts.
+- Without a device, the bot keeps the file and goes on with the next one. The question goes away, and `/files` sends the file.
+- A file from `/files` does not wait for a download.
+
+The queue is lost when the bot restarts.
 
 The chat stays clean. Your message is deleted as soon as the job has ended, in whatever way, and a command as soon as it is answered. The bot's message follows some seconds later. The times, and the gaps in the `/devices` list, are in `settings.yaml`. A change there works at once. The log keeps the errors.
 

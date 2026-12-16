@@ -23,10 +23,21 @@ class MessageHandlerTest < Minitest::Test
     @jobs = []
     jobs = @jobs
     worker = Object.new
-    worker.define_singleton_method(:add) do |file, device, status, path: nil|
-      jobs << [file.name, device.id, *path]
+    # Without a device it only shows the question.
+    worker.define_singleton_method(:add) do |file, device, status, path: nil, buttons: nil|
       @status = status
+      next jobs << [file.name, device.id, *path] if device
+
+      (@asked ||= []) << [file, buttons]
+      status.show(OkuriPetti::Text.file("📥 New file:", OkuriPetti::Disk.title(file), OkuriPetti::Worker::QUESTION), buttons: buttons)
     end
+    worker.define_singleton_method(:asked) { @asked || [] }
+    worker.define_singleton_method(:asking) { |_message_id| @asking }
+    worker.define_singleton_method(:asking=) { |job| @asking = job }
+    worker.define_singleton_method(:choose) { |job, device| (@chosen ||= []) << [job.id, device.id] }
+    worker.define_singleton_method(:chosen) { @chosen }
+    worker.define_singleton_method(:kept=) { |kept| @kept = kept }
+    worker.define_singleton_method(:kept?) { |_message_id| @kept }
     worker.define_singleton_method(:status) { @status }
     worker.define_singleton_method(:jobs) { @list || [] }
     worker.define_singleton_method(:list=) { |list| @list = list }
@@ -66,6 +77,29 @@ class MessageHandlerTest < Minitest::Test
     assert_equal 7, options[:reply_parameters][:message_id]
     assert_equal %w[to:laptop to:tv cancel], options[:reply_markup][:inline_keyboard].flatten.map { |button| button[:callback_data] }
     assert_empty @jobs
+    assert_equal ["a.zip"], @worker.asked.map { |file, _buttons| file.name } # it is downloaded already
+  end
+
+  def test_a_tap_goes_to_the_running_download
+    @worker.asking = Job.new("11", nil, nil)
+    2.times { tap("to:tv") }
+    assert_equal [%w[11 tv]], @worker.chosen
+    assert_empty @jobs
+  end
+
+  def test_cancel_stops_the_running_download
+    @worker.list = [1]
+    @worker.asking = Job.new("11", nil, nil)
+    tap("cancel", file: false)
+    assert_equal ["11"], @worker.cancelled
+    assert_empty texts.compact # the job itself tells how it ended
+  end
+
+  def test_a_tap_when_the_download_has_just_ended
+    @worker.kept = true
+    tap("to:tv")
+    assert_equal [OkuriPetti::MessageHandler::DOWNLOADED], texts
+    assert_empty @jobs # no second download
   end
 
   def test_a_tap_starts_one_job_also_when_tapped_twice
@@ -101,11 +135,14 @@ class MessageHandlerTest < Minitest::Test
     name, options = @api.calls.last
     assert_equal [:edit_message_text, "📥 New file:\na.zip (5.0 MB)\n\nWhere should it go?"], [name, options[:text]]
     assert_equal 3, options[:reply_markup][:inline_keyboard].size
+    assert_equal ["https://x.test/a.zip", "a.zip"], @worker.asked[0][0].then { |link| [link.url, link.name] }
+
+    # After a restart the bot only has the message, so the name comes later.
     @handler.handle(Telegram::Bot::Types::CallbackQuery.new(
                       id: "q", chat_instance: "c", data: "to:tv", message: fields(1, message_id: 50, reply_to_message: message),
                       from: { id: 1, is_bot: false, first_name: "A" }
                     ))
-    assert_equal [["a.zip", "tv"]], @jobs
+    assert_equal [["link", "tv"]], @jobs
   end
 
   def test_links_in_a_text
@@ -226,9 +263,9 @@ class MessageHandlerTest < Minitest::Test
     assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.", texts.last
     file = OkuriPetti::IncomingFile.new(id: "x", name: "a.mkv", size: 5)
     tv = Struct.new(:title).new("TV")
-    @worker.list = [[Job.new("11", file, tv), "⬇️ Downloading 42%"], [Job.new("22", file.with(name: "b"), tv), nil]]
+    @worker.list = [[Job.new("11", file, tv), "⬇️ Downloading 42.00%: 2 B / 5 B\na.mkv"], [Job.new("22", file.with(name: "b"), tv), nil]]
     command("/status")
-    assert_equal "Current Queue\n\n1️⃣ ⬇️ Downloading 42%:\na.mkv (5 B)\n\n2️⃣ ⏳ Waiting:\nb (5 B)", texts.last
+    assert_equal "Current Queue\n\n1️⃣ ⬇️ Downloading 42.00%: 2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting:\nb (5 B)", texts.last
     assert_equal ["1️⃣ 🛑 Cancel", "2️⃣ 🛑 Cancel"], buttons.map(&:first)
     assert_equal %w[ask:11 ask:22], buttons.map(&:last)
     tap("ask:22", file: false)
@@ -243,15 +280,15 @@ class MessageHandlerTest < Minitest::Test
   def test_the_queue_message_stays_current
     file = OkuriPetti::IncomingFile.new(id: "x", name: "a", size: 5)
     job = Job.new("11", file, Struct.new(:title).new("TV"))
-    @worker.list = [[job, "📤 Sending to TV 0.10%"]]
+    @worker.list = [[job, "📤 Sending to TV 0.10%:\na"]]
     command("/status")
-    @worker.list = [[job, "📤 Sending to TV 0.20%"]]
-    wait_until { texts.last == "Current Queue\n\n1️⃣ 📤 Sending to TV 0.20%:\na (5 B)" }
+    @worker.list = [[job, "📤 Sending to TV 0.20%:\na"]]
+    wait_until { texts.last == "Current Queue\n\n1️⃣ 📤 Sending to TV 0.20%:\na" }
     assert_equal :edit_message_text, @api.calls.last[0]
     assert_equal [["1️⃣ 🛑 Cancel", "ask:11"]], buttons
 
     tap("ask:11", file: false) # the question must not be replaced by the list
-    @worker.list = [[job, "📤 Sending to TV 0.30%"]]
+    @worker.list = [[job, "📤 Sending to TV 0.30%:\na"]]
     sleep 0.2
     assert_match "Cancel this one?", texts.last
   end

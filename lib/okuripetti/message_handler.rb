@@ -7,6 +7,7 @@ require_relative "storage"
 require_relative "taildrop"
 require_relative "text"
 require_relative "web_download"
+require_relative "worker"
 
 module OkuriPetti
   # Decides what to do with each Telegram message and each pressed button.
@@ -22,6 +23,7 @@ module OkuriPetti
     }.freeze
     OLD_BUTTON = "This button is old. Send the file or link again.".freeze
     FILE_GONE = "This file is not kept any more.".freeze
+    DOWNLOADED = "Already downloaded. Send it with /files.".freeze
     ENDED = "This one has already ended.".freeze
     LIST_LIMIT = 15 # with long names, more do not fit into one message
     INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
@@ -29,7 +31,7 @@ module OkuriPetti
     DEVICE = "to:".freeze
     MENU = /\A(file|send|drop|ask|stop|close)\b/
 
-    # web: checks a link before we ask for the device.
+    # web: checks a link before it gets into the queue.
     # background: runs a block in another thread. The tests run it at once.
     # refresh: seconds between two updates of the /status message.
     def initialize(api:, worker:, web:, devices:, taildrop:, storage:, settings:, allowed_ids:, logger:,
@@ -46,7 +48,6 @@ module OkuriPetti
       @allowed_ids = allowed_ids
       @logger = logger
       @answered = {} # questions that already got their tap
-      @checked = {} # links with their name, until the device is tapped
       @menus = {} # lists with buttons that go away when nobody taps
       @menu_lock = Mutex.new # so that an update of /status cannot replace what came after a tap
     end
@@ -128,7 +129,7 @@ module OkuriPetti
       return if jobs.empty?
 
       numbered(jobs, per_row: 2, head: "Current Queue", button: " 🛑 Cancel") do |job, step|
-        [Text.file("#{step || '⏳ Waiting'}:", Disk.title(job.file)), "ask:#{job.id}"]
+        [step || Text.file("⏳ Waiting:", Disk.title(job.file)), "ask:#{job.id}"]
       end
     end
 
@@ -164,7 +165,7 @@ module OkuriPetti
     # Nothing stops before the user says yes. The button has the id of the job, so a late
     # tap can never stop another one.
     def confirm(status, job)
-      menu(status, Text.file("🛑 Cancel this one?", Disk.title(job.file), "For #{job.device.title}"),
+      menu(status, Text.file("🛑 Cancel this one?", Disk.title(job.file), job.device && "For #{job.device.title}"),
            [[{ text: "🛑 Yes, cancel", callback_data: "stop:#{job.id}" }],
             [{ text: "🟢 No, keep it", callback_data: "close" }]])
     end
@@ -214,7 +215,7 @@ module OkuriPetti
 
     def choose(query, status, file)
       buttons = device_buttons("send:#{file.folder}:") << [{ text: "🗑 Delete this file", callback_data: "drop:#{file.folder}" }]
-      menu(status, Text.file("📗 Kept file:", Disk.title(file), "Where should it go?"), buttons)
+      menu(status, Text.file("📗 Kept file:", Disk.title(file), Worker::QUESTION), buttons)
       answer(query)
     end
 
@@ -241,19 +242,19 @@ module OkuriPetti
 
     def source(message) = IncomingFile.from_message(message) || Link.from_message(message)
 
+    # Starts the download and asks for the device meanwhile. Nobody has to answer.
     # The question is a reply to the file. So the button brings the file back with it,
     # and it still works after a restart of the bot.
     def ask(status, file)
       buttons = device_buttons(DEVICE) << [{ text: "🛑 Cancel", callback_data: CANCEL }]
-      status.show(Text.file("📥 New file:", Disk.title(file), "Where should it go?"), buttons: buttons)
+      @worker.add(file, nil, status, buttons: buttons)
     end
 
-    # Asks for the device only when the link leads to a file.
+    # Downloads only when the link leads to a file.
     def check(status, link)
       status.show("🔎 Checking the link")
       checked = @web.check(link)
-      ask(status, checked)
-      @checked[status.message_id] = link.with(name: checked.name, size: checked.size)
+      ask(status, link.with(name: checked.name, size: checked.size)) # the real address can expire
     rescue WebDownload::Error => e
       status.finish("❌ Link failed: #{e.message}")
     rescue Devices::Error => e
@@ -280,20 +281,24 @@ module OkuriPetti
       return menu_button(query) if query.data.match?(MENU)
 
       question = query.message
-      file = source(question.reply_to_message) if question.respond_to?(:reply_to_message) && question.reply_to_message
-      return answer(query, OLD_BUTTON) unless file
+      return answer(query, DOWNLOADED) if @worker.kept?(question.message_id)
 
-      status = status_for(question.reply_to_message, message_id: question.message_id)
+      job = @worker.asking(question.message_id)
+      original = question.reply_to_message if question.respond_to?(:reply_to_message)
+      file = source(original) if original
+      return answer(query, OLD_BUTTON) unless job || file
+
       device = @devices.find(query.data.delete_prefix(DEVICE)) unless query.data == CANCEL
       return answer(query, OLD_BUTTON) unless device || query.data == CANCEL
 
       return answer(query) unless first_tap?(query)
 
       answer(query)
-      file = @checked.delete(question.message_id) || file
-      return @worker.add(file, device, status) if device
+      return device ? @worker.choose(job, device) : @worker.cancel(job.id) if job
 
-      status.finish("🛑 Cancelled")
+      # The bot was restarted and does not know the question any more.
+      status = status_for(original, message_id: question.message_id)
+      device ? @worker.add(file, device, status) : status.finish("🛑 Cancelled")
     rescue Devices::Error => e
       answer(query, e.message)
     end

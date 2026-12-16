@@ -29,10 +29,10 @@ module OkuriPetti
     # " 0.40%", or an empty text.
     def percent = @percent ? format(" %.2f%%", @percent) : ""
 
-    # "18 MB of 4.5 GB · 12 MB/s"
+    # "18 MB / 4.5 GB · 12 MB/s"
     def details
       done = Disk.human(@seen.last[1])
-      [@size ? "#{done} of #{Disk.human(@size)}" : done, speed && "#{Disk.human(speed)}/s"].compact.join(" · ")
+      [@size ? "#{done} / #{Disk.human(@size)}" : done, speed && "#{Disk.human(speed)}/s"].compact.join(" · ")
     end
 
     private

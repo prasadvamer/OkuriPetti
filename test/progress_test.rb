@@ -9,10 +9,10 @@ class ProgressTest < Minitest::Test
     sending = progress(4_500_000_000)
     assert_equal "", sending.percent
     sending.percent = 0.4
-    assert_equal [" 0.40%", "18 MB of 4.5 GB"], [sending.percent, sending.details]
+    assert_equal [" 0.40%", "18 MB / 4.5 GB"], [sending.percent, sending.details]
     @now += 3
     sending.percent = 1.2
-    assert_equal [" 1.20%", "54 MB of 4.5 GB · 12 MB/s"], [sending.percent, sending.details]
+    assert_equal [" 1.20%", "54 MB / 4.5 GB · 12 MB/s"], [sending.percent, sending.details]
     sending.percent = 100
     assert_equal " 99.99%", sending.percent
   end

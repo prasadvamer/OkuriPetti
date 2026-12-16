@@ -23,10 +23,17 @@ end
 
 # Stands in for StatusMessage.
 class FakeStatus
-  attr_reader :texts, :keep
+  attr_reader :texts, :keep, :buttons, :message_id
 
-  def initialize = @texts = []
-  def show(text) = @texts << text
+  def initialize(message_id = nil)
+    @texts = []
+    @message_id = message_id
+  end
+
+  def show(text, buttons: nil)
+    @buttons = buttons
+    @texts << text
+  end
 
   def finish(text, keep: :error)
     @keep = keep

@@ -35,11 +35,20 @@ class WorkerTest < Minitest::Test
   def test_all_steps
     texts = run_job(download: ->(_file, &progress) { progress.call(1_260_000_000); @path },
                     send_file: ->(_path, _device, &progress) { progress.call(70) })
-    assert_equal ["🔎 Checking:\na.mkv (3.0 GB)", "⬇️ Downloading:\na.mkv (3.0 GB)", "⬇️ Downloading 42.00%:\na.mkv\n\n1.3 GB of 3.0 GB",
-                  "📤 Sending to Laptop:\na.mkv (3.0 GB)", "📤 Sending to Laptop 70.00%:\na.mkv\n\n2.1 GB of 3.0 GB",
+    assert_equal ["🔎 Checking:\na.mkv (3.0 GB)", "⬇️ Downloading:\na.mkv (3.0 GB)", "⬇️ Downloading 42.00%: 1.3 GB / 3.0 GB\na.mkv",
+                  "📤 Sending to Laptop:\na.mkv (3.0 GB)", "📤 Sending to Laptop 70.00%: 2.1 GB / 3.0 GB\na.mkv",
                   "✅ Delivered to Laptop:\na.mkv (3.0 GB)"], texts
     assert_equal [[@path, true]], @storage.all.map { |file| [file.path, file.delivered] }
     assert_equal :result, @status.keep
+  end
+
+  def test_the_progress_with_the_question
+    half = ->(_file, &progress) { progress.call(1_500_000_000); sleep }
+    start(download: half) do
+      a = ask("a", 1)
+      wait_until { a.texts.last == "⬇️ Downloading 50.00%: 1.5 GB / 3.0 GB\na\n\nWhere should it go?" }
+      assert_equal "⬇️ Downloading 50.00%: 1.5 GB / 3.0 GB\na", @worker.jobs[0][1] # for /status
+    end
   end
 
   def test_the_owner_is_shown
@@ -74,7 +83,7 @@ class WorkerTest < Minitest::Test
     web.define_singleton_method(:check) { |link| link.with(name: "a.zip", size: 5_000_000) }
     web.define_singleton_method(:call) { |_link, &progress| progress.call(1_000_000); path }
     texts = run_job(file: LINK, web: web, download: ->(_) { flunk })
-    assert_equal ["🔎 Checking:\nlink", "⬇️ Downloading:\na.zip (5.0 MB)", "⬇️ Downloading 20.00%:\na.zip\n\n1.0 MB of 5.0 MB",
+    assert_equal ["🔎 Checking:\nlink", "⬇️ Downloading:\na.zip (5.0 MB)", "⬇️ Downloading 20.00%: 1.0 MB / 5.0 MB\na.zip",
                   "📤 Sending to Laptop:\na.zip (5.0 MB)", "✅ Delivered to Laptop:\na.zip (5.0 MB)"], texts
   end
 
@@ -104,7 +113,7 @@ class WorkerTest < Minitest::Test
     @thread = @worker.start
     yield
   ensure
-    @thread&.kill&.join
+    @thread&.each { |thread| thread.kill.join }
   end
 
   def add(name = "a.mkv")
@@ -122,8 +131,8 @@ class WorkerTest < Minitest::Test
     end
     start(download: download) do
       a, b, c = %w[a b c].map { |name| add(name) }
-      wait_until { @worker.jobs.first[1] == "⬇️ Downloading" }
-      assert_equal [["a", "⬇️ Downloading"], ["b", nil], ["c", nil]], @worker.jobs.map { |job, step| [job.file.name, step] }
+      wait_until { @worker.jobs.first[1] == "⬇️ Downloading:\na (3.0 GB)" }
+      assert_equal [["a", "⬇️ Downloading:\na (3.0 GB)"], ["b", nil], ["c", nil]], @worker.jobs.map { |job, step| [job.file.name, step] }
       assert_equal "📥 For Laptop:\nc (3.0 GB)\n\nWaiting for 2 other files", c.texts.first
 
       assert @worker.cancel(@worker.jobs[1][0].id)
@@ -136,6 +145,92 @@ class WorkerTest < Minitest::Test
       wait_until { @worker.jobs.empty? }
       assert_nil @worker.cancel(running)
       assert_nil @worker.retry_failed(FakeStatus.new)
+    end
+  end
+
+  # A file without a device.
+  def ask(name, message_id)
+    FakeStatus.new(message_id).tap { |status| @worker.add(FILE.with(name: name), nil, status, buttons: :asking) }
+  end
+
+  # Downloads that end when the test says so. Returns the names in their order.
+  def downloads(started)
+    @release = Queue.new
+    lambda do |file|
+      started << file.name
+      @release.pop
+      File.join(@staging, format("%08x", started.size), file.name).tap do |path|
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, "x")
+      end
+    end
+  end
+
+  def test_downloads_go_on_while_nobody_chooses
+    started = []
+    sent = []
+    start(download: downloads(started), send_file: ->(path, _) { sent << File.basename(path) }) do
+      a = ask("a", 1)
+      b = ask("b", 2)
+      assert_equal "📥 New file:\nb (3.0 GB)\n\nWaiting for 1 other file\nWhere should it go?", b.texts.first
+      wait_until { a.texts.last == "⬇️ Downloading:\na (3.0 GB)\n\nWhere should it go?" }
+      assert_equal :asking, a.buttons
+      @release << 1
+      wait_until { started == %w[a b] }
+      assert_equal ["✅ Downloaded:\na (3.0 GB)\n\nSend it with /files", nil, :result], [a.texts.last, a.buttons, a.keep]
+      assert @worker.kept?(1)
+      assert_nil @worker.asking(1)
+      assert_empty sent
+
+      # "a" is here, so it does not wait for the download of "b".
+      file = @storage.all.find { |kept| kept.name == "a" }
+      @worker.add(file, LAPTOP, again = FakeStatus.new, path: file.path)
+      wait_until { again.texts.last.start_with?("✅ Delivered") }
+      assert_equal %w[a], sent
+      refute @worker.kept?(2)
+    end
+  end
+
+  def test_first_come_first_served_also_with_a_device
+    started = []
+    sent = []
+    start(download: downloads(started), send_file: ->(path, _) { sent << [File.basename(path), started.dup] }) do
+      _a, b, _c, d = %w[a b c d].each_with_index.map { |name, index| ask(name, index + 1) }
+      wait_until { started == %w[a] }
+      assert @worker.choose(@worker.asking(4), LAPTOP)
+      assert_equal "📥 For Laptop:\nd (3.0 GB)\n\nWaiting for 3 other files", d.texts.last
+      assert_nil d.buttons
+      assert_equal %w[a b c d], @worker.jobs.map { |job, _step| job.file.name }
+      @release << 1
+      wait_until { started == %w[a b] }
+      assert @worker.choose(@worker.asking(2), LAPTOP)
+      assert_nil b.buttons
+      assert_equal "⬇️ Downloading:\nb (3.0 GB)", b.texts.last
+      3.times { @release << 1 }
+      wait_until { d.texts.last.start_with?("✅ Delivered") }
+      assert_equal [["b", %w[a b]], ["d", %w[a b c d]]], sent
+    end
+  end
+
+  def test_cancel_without_a_device
+    started = []
+    start(download: downloads(started)) do
+      a = ask("a", 1)
+      b = ask("b", 2)
+      wait_until { started == %w[a] }
+      [2, 1].each { |id| assert @worker.cancel(@worker.asking(id).id) }
+      wait_until { [a, b].all? { |status| status.texts.last == "🛑 Cancelled" } }
+      wait_until { @worker.jobs.empty? }
+      assert_equal %w[a], started
+    end
+  end
+
+  def test_retry_asks_again
+    start(download: ->(_) { raise OkuriPetti::TelegramDownload::Error, "gone" }) do
+      a = ask("a", 1)
+      wait_until { a.texts.last.start_with?("❌") && @worker.jobs.empty? }
+      @worker.retry_failed(again = FakeStatus.new(2))
+      assert_match "Where should it go?", again.texts.first
     end
   end
 
