@@ -112,7 +112,20 @@ terraform apply
 
 Terraform shows what it will create and asks before it does. The VM then needs some minutes to set itself up.
 
-**"Out of host capacity"** means that the region has no free ARM machines at the moment. The network is already there, so run the same `apply` again later. In a region with several availability domains, also try `availability_domain_number = 2` in `terraform.tfvars`.
+### Out of host capacity
+
+This error means that the region has no free ARM machines at the moment. The network is already there, only the VM is missing. This script, in the Terraform shell, tries again until there is one:
+
+```bash
+./retry-apply.sh
+```
+
+- It waits about 5 minutes between two tries. For another time, give the seconds: `./retry-apply.sh 600`.
+- It stops when the VM is there, on any other error, and on Ctrl+C.
+- It does not ask before it changes something, so run `terraform apply` by hand once first and read what it will do.
+- It can take hours or days. The laptop must stay awake and the shell open.
+
+In a region with several availability domains, also try `availability_domain_number = 2` in `terraform.tfvars`.
 
 ## 3. Check
 
