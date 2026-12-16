@@ -29,7 +29,7 @@ class MessageHandlerTest < Minitest::Test
       next jobs << [file.name, device.id, *path] if device
 
       (@asked ||= []) << [file, buttons]
-      status.show(OkuriPetti::Text.file("📥 New file:", OkuriPetti::Disk.title(file), OkuriPetti::Worker::QUESTION), buttons: buttons)
+      status.show(OkuriPetti::Formats.text("new_file", title: OkuriPetti::Disk.title(file), count: nil, s: "", question: "Where should it go?"), buttons: buttons)
     end
     worker.define_singleton_method(:asked) { @asked || [] }
     worker.define_singleton_method(:asking) { |_message_id| @asking }
@@ -98,7 +98,7 @@ class MessageHandlerTest < Minitest::Test
   def test_a_tap_when_the_download_has_just_ended
     @worker.kept = true
     tap("to:tv")
-    assert_equal [OkuriPetti::MessageHandler::DOWNLOADED], texts
+    assert_equal ["Already downloaded. Send it with /files."], texts
     assert_empty @jobs # no second download
   end
 
@@ -107,7 +107,7 @@ class MessageHandlerTest < Minitest::Test
     assert_equal [["a.zip", "tv"]], @jobs
   end
 
-  def texts = @api.calls.filter_map { |_name, options| options[:text] }
+  def texts = @api.calls.filter_map { |_name, options| options[:text]&.then { |text| visible(text) } }
   def deleted = @api.calls.filter_map { |name, options| options[:message_id] if name == :delete_message }
 
   def blank_lines(kind) = kind == :owners ? 1 : 0
@@ -133,7 +133,7 @@ class MessageHandlerTest < Minitest::Test
     message = fields(1, text: "see https://x.test/a.zip.")
     @handler.handle(Telegram::Bot::Types::Message.new(message))
     name, options = @api.calls.last
-    assert_equal [:edit_message_text, "📥 New file:\na.zip (5.0 MB)\n\nWhere should it go?"], [name, options[:text]]
+    assert_equal [:edit_message_text, "📥 New file:\na.zip (5.0 MB)\n\nWhere should it go?"], [name, visible(options[:text])]
     assert_equal 3, options[:reply_markup][:inline_keyboard].size
     assert_equal ["https://x.test/a.zip", "a.zip"], @worker.asked[0][0].then { |link| [link.url, link.name] }
 
@@ -220,10 +220,12 @@ class MessageHandlerTest < Minitest::Test
 
   def test_send_a_kept_file_to_another_device
     path = keep("ab12cd34", "a.zip")
-    @storage.delivered(path)
+    @storage.delivered(path, "Anu's Laptop")
+    @storage.delivered(path, "TV")
     command("/files")
     assert_equal [["1️⃣", "file:ab12cd34"]], buttons
-    assert_match(/\n\n1️⃣ ✅ a.zip \(1 B\)\n\nSelect a file with the numbers below\.\z/, texts.last)
+    list = "📗 Downloaded files\n\n1️⃣ a.zip (1 B)\n  ✅ Anu's Laptop\n  ✅ TV\n\nSelect a file with the numbers below."
+    assert_equal list, texts.last.gsub(OkuriPetti::MessageHandler::INDENT, "  ")
     assert_equal [7], deleted
     refute @api.calls.first[1].key?(:reply_parameters)
     tap("file:ab12cd34", file: false)
@@ -233,6 +235,23 @@ class MessageHandlerTest < Minitest::Test
     assert_equal [["a.zip", "tv", path]], @jobs
   end
 
+  def test_a_long_name_can_break_next_to_its_number
+    path = keep("ab12cd34", "Some_Film.2026-x264.mkv")
+    command("/files")
+    shown = @api.calls.filter_map { |_name, options| options[:text] }.last
+    assert_includes shown, "1️⃣ Some_\u200BFilm.\u200B2026-\u200Bx264.\u200Bmkv (1 B)"
+    tap("send:ab12cd34:tv", file: false)
+    assert_equal [["Some_Film.2026-x264.mkv", "tv", path]], @jobs # the file itself keeps its name
+  end
+
+  def test_files_without_a_known_device
+    keep("ab12cd34", "new.zip")
+    File.write(File.join(File.dirname(keep("ab12cd35", "old.zip")), ".delivered"), "") # sent by an older version
+    command("/files")
+    lines = texts.last.gsub(OkuriPetti::MessageHandler::INDENT, "  ").split("\n\n")
+    assert_equal ["new.zip (1 B)", "old.zip (1 B)\n  ✅ Sent"], lines[1..2].map { |line| line.split(" ", 2).last }.sort
+  end
+
   def test_delete_a_kept_file
     keep("ab12cd34", "a.zip")
     tap("drop:../../x", file: false)
@@ -240,7 +259,7 @@ class MessageHandlerTest < Minitest::Test
     tap("drop:ab12cd34", file: false)
     assert_empty @storage.all
     tap("file:ab12cd34", file: false)
-    assert_equal OkuriPetti::MessageHandler::FILE_GONE, texts.last
+    assert_equal "This file is not kept any more", texts.last
     command("/files")
     assert_equal "No 📁 File is kept now.", texts.last
   end
@@ -263,9 +282,9 @@ class MessageHandlerTest < Minitest::Test
     assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.", texts.last
     file = OkuriPetti::IncomingFile.new(id: "x", name: "a.mkv", size: 5)
     tv = Struct.new(:title).new("TV")
-    @worker.list = [[Job.new("11", file, tv), "⬇️ Downloading 42.00%: 2 B / 5 B\na.mkv"], [Job.new("22", file.with(name: "b"), tv), nil]]
+    @worker.list = [[Job.new("11", file, tv), "⬇️ 42.00%: 2 B / 5 B\na.mkv"], [Job.new("22", file.with(name: "b"), tv), nil]]
     command("/status")
-    assert_equal "Current Queue\n\n1️⃣ ⬇️ Downloading 42.00%: 2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting:\nb (5 B)", texts.last
+    assert_equal "Current Queue\n\n1️⃣ ⬇️ 42.00%: 2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting:\nb (5 B)", texts.last
     assert_equal ["1️⃣ 🛑 Cancel", "2️⃣ 🛑 Cancel"], buttons.map(&:first)
     assert_equal %w[ask:11 ask:22], buttons.map(&:last)
     tap("ask:22", file: false)
@@ -330,7 +349,7 @@ class MessageHandlerTest < Minitest::Test
     tap("to:gone")
     tap("to:tv", file: false)
     assert_empty @jobs
-    assert_equal [OkuriPetti::MessageHandler::OLD_BUTTON] * 2, @api.calls.map { |_name, options| options[:text] }
+    assert_equal ["This button is old. Send the file or link again."] * 2, @api.calls.map { |_name, options| options[:text] }
   end
 
   def test_strangers_get_no_answer

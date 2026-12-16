@@ -1,11 +1,11 @@
 require "securerandom"
 require_relative "disk"
+require_relative "formats"
 require_relative "link"
 require_relative "progress"
 require_relative "storage"
 require_relative "taildrop"
 require_relative "telegram_download"
-require_relative "text"
 require_relative "web_download"
 
 module OkuriPetti
@@ -18,13 +18,11 @@ module OkuriPetti
     class Cancelled < Exception; end # rubocop:disable Lint/InheritException
     class Failed < StandardError; end
 
-    QUESTION = "Where should it go?".freeze
-
     # file: an IncomingFile, a Link or a Storage::Kept.
     # device: nil until the user chooses one.
     # path: where the file is, when it was downloaded before.
     # buttons: of the question for the device.
-    # step: what the job does now, with the name of the file. view: the same, not yet as text.
+    # step: the text of what the job does now. view: its format and values.
     # Only for a running job.
     Job = Struct.new(:id, :file, :device, :status, :path, :buttons, :step, :view, :cancelled, keyword_init: true) do
       def initialize(id: SecureRandom.hex(4), **) = super
@@ -84,7 +82,7 @@ module OkuriPetti
       # The new text also takes the buttons away.
       case place
       when :waiting then announce(job, @downloads) # keeps its place in the queue
-      when :running then show(job, *job.view) if job.view
+      when :running then show(job, job.view[0], **job.view[1]) if job.view
       end
       place && job
     end
@@ -102,7 +100,7 @@ module OkuriPetti
         lanes.each { |other| other.waiting.delete(found) } if found
         found
       end
-      job&.status&.finish("🛑 Cancelled")
+      job&.status&.finish(Formats.text("cancelled"))
       job
     end
 
@@ -128,7 +126,7 @@ module OkuriPetti
       Thread.handle_interrupt(Cancelled => :never) do
         path = job.path if job.path && File.exist?(job.path)
         # Only the other queue may download.
-        raise Failed, "This file is not kept any more" if path.nil? && (job.path || job.file.is_a?(Storage::Kept))
+        raise Failed, Formats.text("failed", error: Formats.error(:not_kept)) if path.nil? && (job.path || job.file.is_a?(Storage::Kept))
 
         file = path ? job.file : check(job)
         path ||= fetch(file, job)
@@ -136,15 +134,15 @@ module OkuriPetti
       end
     rescue Cancelled
       @logger.info("Cancelled")
-      job.status.finish("🛑 Cancelled#{"\n\nThe file is kept, see /files" if path}")
+      job.status.finish(Formats.text(path ? "cancelled_file_kept" : "cancelled"))
     rescue Failed => e
       @logger.error(e.message.lines.first.chomp)
       failed(job, source, path)
-      job.status.finish("❌ #{e.message}")
+      job.status.finish(e.message)
     rescue StandardError => e
       @logger.error("#{e.class} in #{e.backtrace&.first}")
       failed(job, source, path)
-      job.status.finish("❌ Failed: unexpected error, see the log")
+      job.status.finish(Formats.text("failed", error: Formats.error(:unexpected)))
     end
 
     private
@@ -164,8 +162,8 @@ module OkuriPetti
     # Shows a waiting job, and how many are before it.
     def announce(job, lane)
       ahead = @lock.synchronize { (lane.waiting.index(job) || lane.waiting.size) + (lane.current ? 1 : 0) }
-      waiting = "Waiting for #{ahead} other file#{'s' if ahead > 1}" if ahead.positive?
-      write(job, job.device ? "📥 For #{job.device.title}:" : "📥 New file:", Disk.title(job.file), waiting)
+      values = { title: Disk.title(job.file), count: (ahead if ahead.positive?), s: ("s" if ahead > 1).to_s }
+      write(job, job.device ? "waiting_for_device" : "new_file", device: job.device&.title, **values)
     end
 
     # Waits for a job and runs it. Also deletes old files, when no download runs.
@@ -173,7 +171,7 @@ module OkuriPetti
       thread = @lock.synchronize do
         lane.added.wait(@lock, wait) if lane.waiting.empty?
         job = lane.current = lane.waiting.shift
-        job.step = Text.file("🔎 Checking:", Disk.title(job.file)) if job
+        job.step = Formats.text("checking", title: Disk.title(job.file), question: nil) if job
         lane.thread = job && Thread.new { run(job) }
       end
       begin
@@ -204,74 +202,72 @@ module OkuriPetti
 
         @kept << job.status.message_id
       end
-      job.status.finish(Text.file("✅ Downloaded:", Disk.title(file), "Send it with /files"), keep: :result)
+      job.status.finish(Formats.text("downloaded", title: Disk.title(file)), keep: :result)
       job
     end
 
     # Only here can a cancel stop the job.
     def stoppable(&) = Thread.handle_interrupt(Cancelled => :immediate, &)
 
-    def show(job, step, file, progress = nil)
-      job.view = [step, file, progress]
-      head = ["#{step}#{progress&.percent}:", progress&.details].compact.join(" ")
-      name = progress ? file.name : Disk.title(file) # the progress already has the size
-      job.step = Text.file(head, name)
-      write(job, head, name)
+    # key: of the format.
+    def show(job, key, **values)
+      job.view = [key, values]
+      job.step = Formats.text(key, **values, question: nil)
+      write(job, key, **values)
     end
 
     # Asks for the device as long as there is none.
-    def write(job, head, name, note = nil)
-      device = job.device
-      note = [note, (QUESTION unless device)].compact.join("\n")
-      job.status.show(Text.file(head, name, (note unless note.empty?)), buttons: (job.buttons unless device))
+    def write(job, key, **values)
+      asks = job.device.nil?
+      job.status.show(Formats.text(key, **values, question: (Formats.text("question") if asks)), buttons: (job.buttons if asks))
     end
 
     def check(job)
-      show(job, "🔎 Checking", job.file)
+      show(job, "checking", title: Disk.title(job.file))
       return job.file unless job.file.is_a?(Link)
 
       file = stoppable { @web.check(job.file) }
       job.file = file # it has a name now
     rescue WebDownload::Error => e
-      raise Failed, "Link failed: #{e.message}"
+      raise Failed, Formats.text("link_failed", error: e.message)
     end
 
     # Returns the path of the staged file.
     def fetch(file, job)
       progress = Progress.new(file.size)
       @disk.check(file.size) if file.size
-      show(job, "⬇️ Downloading", file)
+      show(job, "downloading", file: Disk.name(file), **progress.values)
       path = stoppable do
         (file.is_a?(Link) ? @web : @download).call(file) do |bytes|
           progress.bytes = bytes
-          show(job, "⬇️ Downloading", file, progress)
+          show(job, "downloading", file: Disk.name(file), **progress.values)
         end
       end
       @logger.info("Staged in #{File.basename(File.dirname(path))}")
       path
     rescue Disk::NotEnoughSpace => e
-      raise Failed, "#{e.message}#{"\n\nDelete a kept file with /files, then send /retry" if @storage.all.any?}"
+      raise Failed, Formats.text(@storage.all.any? ? "no_space_delete_first" : "failed", error: e.message)
     rescue TelegramDownload::Error, WebDownload::Error => e
-      raise Failed, "Download failed#{" at#{progress.percent}" unless progress.percent.empty?}: #{e.message}"
+      raise Failed, Formats.text("download_failed", percent: (progress.percent if progress.started?), error: e.message)
     end
 
     def deliver(path, file, job)
       label = job.device.title
       progress = Progress.new(file.size || File.size(path))
-      show(job, "📤 Sending to #{label}", file)
+      show(job, "sending", device: label, file: Disk.name(file), **progress.values)
       stoppable do
         @sending.synchronize do
           @taildrop.send_file(path, job.device) do |percent|
             progress.percent = percent
-            show(job, "📤 Sending to #{label}", file, progress)
+            show(job, "sending", device: label, file: Disk.name(file), **progress.values)
           end
         end
       end
-      @storage.delivered(path)
+      @storage.delivered(path, label)
       @logger.info("Delivered to #{job.device.id}")
-      job.status.finish(Text.file("✅ Delivered to #{label}:", Disk.title(file)), keep: :result)
+      job.status.finish(Formats.text("delivered", device: label, title: Disk.title(file)), keep: :result)
     rescue Taildrop::Error => e
-      raise Failed, "Not delivered: #{e.message}\n\nThe file is kept. /retry sends it again."
+      raise Failed, Formats.text("not_delivered", error: e.message)
     end
   end
 end

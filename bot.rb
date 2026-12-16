@@ -6,6 +6,7 @@ require "fileutils"
 require "logger"
 require "telegram/bot"
 require_relative "lib/okuripetti/devices"
+require_relative "lib/okuripetti/formats"
 require_relative "lib/okuripetti/message_handler"
 require_relative "lib/okuripetti/settings"
 require_relative "lib/okuripetti/storage"
@@ -25,6 +26,7 @@ logger = Logger.new($stdout, level: level.empty? ? "info" : level)
 logger.formatter = ->(severity, time, _, text) { "#{time.strftime('%F %T')} #{severity.ljust(5)} #{text}\n" }
 logger.warn("ALLOWED_USER_IDS is empty: every message is ignored") if allowed_ids.empty?
 
+OkuriPetti::Formats.use(OkuriPetti::Formats::PATH, logger: logger)
 settings = OkuriPetti::Settings.new(File.join(__dir__, "settings.yaml"), logger: logger)
 devices = OkuriPetti::Devices.new(File.join(__dir__, "devices.yaml"))
 begin

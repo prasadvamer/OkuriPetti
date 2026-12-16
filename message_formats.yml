@@ -1,0 +1,349 @@
+# Every text that the bot shows in the chat. A change here works at once, without a restart.
+#
+#   {value}   The bot fills it in.
+#   [ ... ]   Disappears when a value inside it is not known. The line breaks inside it too.
+#
+# The values:
+#   {file}    movie.mkv              {title}     movie.mkv (4.5 GB)
+#   {device}  Anu's Laptop           {question}  the question below, until a device is chosen
+#   {percent} 42.00%                 {done}      1.9 GB
+#   {total}   4.5 GB                 {speed}     12 MB/s
+#   {count}   2                      {s}         "s", or nothing when {count} is 1
+#   {number}  1️⃣                     {error}     a text from "errors" below, or from a server
+#
+# Put a text in quotes when it has only one line. Keep the name of a file on a line of its own.
+# The times and the empty lines in the lists are in settings.yaml.
+
+# ---------------------------------------------------------------- One file
+
+# When: no device is chosen yet.
+question: "Where should it go?"
+
+# When: the name of a device is shown.
+#
+# Anu's Laptop
+device_name: "[{owner}'s ]{label}"
+
+# When: a link arrives, before its download.
+checking_link: "🔎 Checking the link"
+
+# When: a new file or link arrives.
+#
+# 📥 New file:
+# movie.mkv (4.5 GB)
+#
+# Waiting for 2 other files
+# Where should it go?
+new_file: |
+  📥 New file:
+  {title}
+
+  [Waiting for {count} other file{s}
+  ]{question}
+
+# When: a device is chosen, but the file still waits.
+#
+# 📥 For Anu's Laptop:
+# movie.mkv (4.5 GB)
+#
+# Waiting for 2 other files
+waiting_for_device: |
+  📥 For {device}:
+  {title}[
+
+  Waiting for {count} other file{s}]
+
+# When: it is the turn of the file, just before the download.
+#
+# 🔎 Checking:
+# movie.mkv (4.5 GB)
+#
+# Where should it go?
+checking: |
+  🔎 Checking:
+  {title}[
+
+  {question}]
+
+# When: a file is downloading.
+#
+# ⬇️ 42.00%: 1.9 GB / 4.5 GB · 12 MB/s
+# movie.mkv
+#
+# Where should it go?
+downloading: |
+  ⬇️[ {percent}]: {done}[ / {total}][ · {speed}]
+  {file}[
+
+  {question}]
+
+# When: the download ends and no device was chosen.
+#
+# ✅ Downloaded:
+# movie.mkv (4.5 GB)
+#
+# Send it with /files
+downloaded: |
+  ✅ Downloaded:
+  {title}
+
+  Send it with /files
+
+# When: the file is on its way to the device.
+#
+# 📤 Sending to Anu's Laptop 42.00%: 1.9 GB / 4.5 GB · 12 MB/s
+# movie.mkv
+sending: |
+  📤 Sending to {device}[ {percent}]: {done}[ / {total}][ · {speed}]
+  {file}
+
+# When: the device has the file.
+#
+# ✅ Delivered to Anu's Laptop:
+# movie.mkv (4.5 GB)
+delivered: |
+  ✅ Delivered to {device}:
+  {title}
+
+# ---------------------------------------------------------------- Ended early
+
+# When: you cancel before the download ends.
+cancelled: "🛑 Cancelled"
+
+# When: you cancel after the download, while sending.
+cancelled_file_kept: |
+  🛑 Cancelled
+
+  The file is kept, see /files
+
+# When: the download stops and other tries did not help.
+#
+# ❌ Download failed at 78.48%: no new data for 10 minutes
+download_failed: "❌ Download failed[ at {percent}]: {error}"
+
+# When: the link is wrong or is not a file.
+#
+# ❌ Link failed: HTTP 404 Not Found
+link_failed: "❌ Link failed: {error}"
+
+# When: the device did not get the file.
+#
+# ❌ Not delivered: Anu's Laptop is offline
+#
+# The file is kept. /retry sends it again.
+not_delivered: |
+  ❌ Not delivered: {error}
+
+  The file is kept. /retry sends it again.
+
+# When: the disk is too full, and there are kept files to delete.
+#
+# ❌ Not enough space: need 5.0 GB, have 3.1 GB
+#
+# Delete a kept file with /files, then send /retry
+no_space_delete_first: |
+  ❌ {error}
+
+  Delete a kept file with /files, then send /retry
+
+# When: anything else goes wrong.
+#
+# ❌ This file is not kept any more
+failed: "❌ {error}"
+
+# ---------------------------------------------------------------- Commands
+
+# When: you send /start or a text that the bot does not know.
+#
+# Send me any 📁 File or 🔗 Link
+#
+# 📗 /files sends a file to a device
+start:
+  head: "Send me any 📁 File or 🔗 Link"
+  command: "{icon} /{name} {text}"
+
+# When: /start lists the commands. Also in the menu button of Telegram, where a change
+# needs a restart.
+commands:
+  start:
+    icon: "👋"
+    text: "shows all commands"
+  files:
+    icon: "📗"
+    text: "sends a file to a device"
+  status:
+    icon: "⏳"
+    text: "shows current file status"
+  devices:
+    icon: "📱"
+    text: "shows connected devices & status"
+  retry:
+    icon: "🔁"
+    text: "tries the last failed one again"
+
+# When: you send /files.
+#
+# 📗 Downloaded files
+#
+# 1️⃣ movie.mkv (4.5 GB)
+#     ✅ Anu's Laptop
+#     ✅ TV
+#
+# 2️⃣ song.mp3 (8.0 MB)
+#
+# Select a file with the numbers below.
+files:
+  head: "📗 Downloaded files"
+  # {devices} is a "device" line from below for each device that has the file.
+  file: |
+    {number} {title}[
+    {devices}]
+  # {indent} is a wide space.
+  device: "{indent}✅ {device}"
+  # When: the file was sent, but the bot did not write down to which device.
+  unknown_device: "Sent"
+  tail: "Select a file with the numbers below."
+  # When: no file is kept.
+  empty: "No 📁 File is kept now."
+
+# When: you tap a number in /files.
+#
+# 📗 Kept file:
+# movie.mkv (4.5 GB)
+#
+# Where should it go?
+kept_file: |
+  📗 Kept file:
+  {title}
+
+  {question}
+
+# When: you send /status.
+#
+# Current Queue
+#
+# 1️⃣ ⬇️ 42.00%: 1.9 GB / 4.5 GB · 12 MB/s
+# movie.mkv
+#
+# 2️⃣ ⏳ Waiting:
+# song.mp3 (8.0 MB)
+status:
+  head: "Current Queue"
+  # {step} is "checking", "downloading" or "sending" from above, without the question.
+  running: "{number} {step}"
+  waiting: |
+    {number} ⏳ Waiting:
+    {title}
+  # When: nothing runs or waits.
+  empty: "No 📁 File or 🔗 Link is waiting to be sent now."
+
+# When: you tap a cancel button in /status.
+#
+# 🛑 Cancel this one?
+# movie.mkv (4.5 GB)
+#
+# For Anu's Laptop
+confirm_cancel: |
+  🛑 Cancel this one?
+  {title}[
+
+  For {device}]
+
+# When: /files or /status has too many lines for one message.
+more: "… and {count} more"
+
+# When: you send /devices.
+#
+# • Anu
+#     Laptop: online
+#     Phone: offline
+#
+# • TV: offline
+devices:
+  owner: "• {owner}"
+  device: "{label}: {state}"
+  device_without_owner: "• {label}: {state}"
+  online: "online"
+  offline: "offline"
+
+# When: you send /retry.
+retry:
+  # When: nothing has failed.
+  empty: "No 📁 File or 🔗 Link to retry now."
+
+# ---------------------------------------------------------------- Buttons
+
+buttons:
+  # When: the bot asks for the device.
+  cancel: "🛑 Cancel"
+  # When: /files lists the files.
+  number: "{number}"
+  # When: /status lists the queue.
+  cancel_number: "{number} 🛑 Cancel"
+  # When: the bot asks before it cancels.
+  yes_cancel: "🛑 Yes, cancel"
+  no_cancel: "🟢 No, keep it"
+  # When: you tap a number in /files.
+  delete: "🗑 Delete this file"
+
+# When: you tap a button. Telegram shows it for a moment at the top of the chat.
+taps:
+  # When: the bot does not know the button any more.
+  old_button: "This button is old. Send the file or link again."
+  # When: the download ended just before you chose a device.
+  already_downloaded: "Already downloaded. Send it with /files."
+  # When: there is nothing left to cancel.
+  ended: "This one has already ended."
+  # When: you deleted a kept file.
+  deleted: "Deleted"
+
+# ---------------------------------------------------------------- Errors
+
+# The {error} in the texts above. Telegram, websites and Tailscale also send their own.
+errors:
+  # When: the file was deleted before it was sent.
+  not_kept: "This file is not kept any more"
+  # When: the disk is too full for the download.
+  not_enough_space: "Not enough space: need {need}, have {have}"
+  # When: the bot has a bug.
+  unexpected: "Failed: unexpected error, see the log"
+
+  # When: a Telegram download fails.
+  no_new_data: "no new data for {minutes} minutes"
+  no_file_path: "Telegram sent no file path"
+  not_local: "the Bot API server is not in local mode"
+  wrong_size: "got {done} bytes instead of {total}"
+  cannot_move: "cannot move the file to staging ({reason})"
+
+  # When: a link fails.
+  web_page: "this is a web page, not a file"
+  bad_link: "the link is not valid"
+  too_many_redirects: "too many redirects"
+  cannot_reach: "cannot reach the server ({reason})"
+  connection_lost: "the connection was lost ({reason})"
+  incomplete: "got {done} of {total} bytes"
+  wrong_part: "the server sent the wrong part of the file"
+  disk_full: "cannot write the file (disk full)"
+  disk_almost_full: "the disk is almost full"
+
+  # When: a delivery fails.
+  not_in_network: "{device} ({tailscale_name}) is not in your Tailscale network"
+  offline: "{device} is offline"
+  cannot_receive: "{device} cannot receive files: {reason}"
+  no_answer: "{device} does not answer. Is it on, with Tailscale connected?"
+  busy: "{device} is still busy with the last try. Wait a minute."
+  stopped_answering: "the device stopped answering at {percent}"
+  no_reason: "tailscale gave no reason"
+
+  # When: Tailscale itself has a problem.
+  not_logged_in: "Tailscale is not logged in, see \"Tailscale login\" in README.md"
+  tailscale_silent: "Tailscale does not answer[: {reason}]"
+  tailscale_not_ready: "Tailscale is not ready ({reason})"
+
+  # When: devices.yaml has a mistake.
+  no_devices: "devices.yaml has no devices"
+  same_id: "devices.yaml uses the same id twice"
+  bad_yaml: "devices.yaml is missing or is not valid YAML"
+  bad_device: "a device in devices.yaml is not a list of settings"
+  bad_id: "devices.yaml: the id {id} may only have letters, digits, - and _"
+  no_tailscale_name: "devices.yaml: {id} has no tailscale_name"

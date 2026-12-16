@@ -7,14 +7,14 @@ class ProgressTest < Minitest::Test
   def test_percent_and_speed
     @now = 100.0
     sending = progress(4_500_000_000)
-    assert_equal "", sending.percent
+    assert_equal({ percent: "0.00%", done: "0 B", total: "4.5 GB", speed: nil }, sending.values)
     sending.percent = 0.4
-    assert_equal [" 0.40%", "18 MB / 4.5 GB"], [sending.percent, sending.details]
+    assert_equal({ percent: "0.40%", done: "18 MB", total: "4.5 GB", speed: nil }, sending.values)
     @now += 3
     sending.percent = 1.2
-    assert_equal [" 1.20%", "54 MB / 4.5 GB · 12 MB/s"], [sending.percent, sending.details]
+    assert_equal({ percent: "1.20%", done: "54 MB", total: "4.5 GB", speed: "12 MB/s" }, sending.values)
     sending.percent = 100
-    assert_equal " 99.99%", sending.percent
+    assert_equal "99.99%", sending.percent
   end
 
   def test_the_speed_is_that_of_the_last_seconds
@@ -23,12 +23,12 @@ class ProgressTest < Minitest::Test
       @now = index * 15.0
       loading.bytes = bytes
     end
-    assert_equal ["", "90 MB · 0 B/s"], [loading.percent, loading.details]
+    assert_equal({ percent: nil, done: "90 MB", total: nil, speed: "0 B/s" }, loading.values)
   end
 
   def test_starts_again
     loading = progress(nil)
     [[0.0, 500], [3.0, 100], [6.0, 400]].each { |now, bytes| @now = now; loading.bytes = bytes }
-    assert_equal "400 B · 100 B/s", loading.details
+    assert_equal ["400 B", "100 B/s"], loading.values.values_at(:done, :speed)
   end
 end

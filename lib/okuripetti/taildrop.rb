@@ -1,6 +1,7 @@
 require "json"
 require "open3"
 require "uri"
+require_relative "formats"
 
 module OkuriPetti
   # Sends files to a device with the tailscale command. It talks to the tailscale
@@ -27,12 +28,12 @@ module OkuriPetti
     # Raises an Error with the reason when the device cannot receive a file now.
     def check(device)
       peer = find(peers, device)
-      raise Error, "#{device.title} (#{device.tailscale_name}) is not in your Tailscale network" unless peer
-      raise Error, "#{device.title} is offline" unless peer["Online"]
+      raise Error, Formats.error(:not_in_network, device: device.title, tailscale_name: device.tailscale_name) unless peer
+      raise Error, Formats.error(:offline, device: device.title) unless peer["Online"]
 
       reason = peer["NoFileSharingReason"].to_s
-      raise Error, "#{device.title} cannot receive files: #{reason}" unless reason.empty?
-      raise Error, "#{device.title} does not answer. Is it on, with Tailscale connected?" unless answers?(peer, tries: 3)
+      raise Error, Formats.error(:cannot_receive, device: device.title, reason: reason) unless reason.empty?
+      raise Error, Formats.error(:no_answer, device: device.title) unless answers?(peer, tries: 3)
 
       peer
     end
@@ -52,7 +53,7 @@ module OkuriPetti
       begin
         copy(path, check(device), &progress)
       rescue Busy
-        raise Error, "#{device.title} is still busy with the last try. Wait a minute." if (tries += 1) >= BUSY_TRIES
+        raise Error, Formats.error(:busy, device: device.title) if (tries += 1) >= BUSY_TRIES
 
         sleep(@busy_pause)
         retry
@@ -88,9 +89,9 @@ module OkuriPetti
       state = status.success? ? JSON.parse(output) : {}
       case state["BackendState"]
       when "Running" then (state["Peer"] || {}).values
-      when "NeedsLogin" then raise Error, "Tailscale is not logged in, see \"Tailscale login\" in README.md"
-      when nil then raise Error, "Tailscale does not answer: #{error.strip.lines.first&.strip}"
-      else raise Error, "Tailscale is not ready (#{state['BackendState']})"
+      when "NeedsLogin" then raise Error, Formats.error(:not_logged_in)
+      when nil then raise Error, Formats.error(:tailscale_silent, reason: error.strip.lines.first&.strip)
+      else raise Error, Formats.error(:tailscale_not_ready, reason: state["BackendState"])
       end
     end
 
@@ -127,7 +128,7 @@ module OkuriPetti
         next if clock - moved_at <= @stall_limit
 
         # Without any events we do not know whether it moves, so we ask the device.
-        raise Error, "the device stopped answering at #{format('%.2f', percent || 0)}%" if percent || !answers?(peer, tries: 3)
+        raise Error, Formats.error(:stopped_answering, percent: format("%.2f%%", percent || 0)) if percent || !answers?(peer, tries: 3)
 
         moved_at = clock
       end
@@ -151,7 +152,7 @@ module OkuriPetti
 
     def reason(text)
       line = text.gsub(/\e\[[\d;]*[A-Za-z]/, "").split(/[\r\n]+/).map(&:strip).reject { |part| part.empty? || part.start_with?("#") }.last
-      line || "tailscale gave no reason"
+      line || Formats.error(:no_reason)
     end
 
     def stop(command)

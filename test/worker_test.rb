@@ -35,10 +35,10 @@ class WorkerTest < Minitest::Test
   def test_all_steps
     texts = run_job(download: ->(_file, &progress) { progress.call(1_260_000_000); @path },
                     send_file: ->(_path, _device, &progress) { progress.call(70) })
-    assert_equal ["🔎 Checking:\na.mkv (3.0 GB)", "⬇️ Downloading:\na.mkv (3.0 GB)", "⬇️ Downloading 42.00%: 1.3 GB / 3.0 GB\na.mkv",
-                  "📤 Sending to Laptop:\na.mkv (3.0 GB)", "📤 Sending to Laptop 70.00%: 2.1 GB / 3.0 GB\na.mkv",
+    assert_equal ["🔎 Checking:\na.mkv (3.0 GB)", "⬇️ 0.00%: 0 B / 3.0 GB\na.mkv", "⬇️ 42.00%: 1.3 GB / 3.0 GB\na.mkv",
+                  "📤 Sending to Laptop 0.00%: 0 B / 3.0 GB\na.mkv", "📤 Sending to Laptop 70.00%: 2.1 GB / 3.0 GB\na.mkv",
                   "✅ Delivered to Laptop:\na.mkv (3.0 GB)"], texts
-    assert_equal [[@path, true]], @storage.all.map { |file| [file.path, file.delivered] }
+    assert_equal [[@path, ["Laptop"]]], @storage.all.map { |file| [file.path, file.devices] }
     assert_equal :result, @status.keep
   end
 
@@ -46,9 +46,19 @@ class WorkerTest < Minitest::Test
     half = ->(_file, &progress) { progress.call(1_500_000_000); sleep }
     start(download: half) do
       a = ask("a", 1)
-      wait_until { a.texts.last == "⬇️ Downloading 50.00%: 1.5 GB / 3.0 GB\na\n\nWhere should it go?" }
-      assert_equal "⬇️ Downloading 50.00%: 1.5 GB / 3.0 GB\na", @worker.jobs[0][1] # for /status
+      wait_until { a.texts.last == "⬇️ 50.00%: 1.5 GB / 3.0 GB\na\n\nWhere should it go?" }
+      assert_equal "⬇️ 50.00%: 1.5 GB / 3.0 GB\na", @worker.jobs[0][1] # for /status
     end
+  end
+
+  def test_long_names_can_break_in_every_message
+    shown = []
+    status = FakeStatus.new
+    status.define_singleton_method(:show) { |text, **| shown << text }
+    worker(download: ->(_file, &progress) { progress.call(1); @path }, send_file: ->(_path, _device, &progress) { progress.call(1) })
+      .run(OkuriPetti::Worker::Job.new(file: FILE.with(name: "a_b.mkv"), device: LAPTOP, status: status))
+    assert_equal 6, shown.size
+    shown.each { |text| assert_includes text, "\na_\u200Bb.\u200Bmkv" }
   end
 
   def test_the_owner_is_shown
@@ -83,8 +93,8 @@ class WorkerTest < Minitest::Test
     web.define_singleton_method(:check) { |link| link.with(name: "a.zip", size: 5_000_000) }
     web.define_singleton_method(:call) { |_link, &progress| progress.call(1_000_000); path }
     texts = run_job(file: LINK, web: web, download: ->(_) { flunk })
-    assert_equal ["🔎 Checking:\nlink", "⬇️ Downloading:\na.zip (5.0 MB)", "⬇️ Downloading 20.00%: 1.0 MB / 5.0 MB\na.zip",
-                  "📤 Sending to Laptop:\na.zip (5.0 MB)", "✅ Delivered to Laptop:\na.zip (5.0 MB)"], texts
+    assert_equal ["🔎 Checking:\nlink", "⬇️ 0.00%: 0 B / 5.0 MB\na.zip", "⬇️ 20.00%: 1.0 MB / 5.0 MB\na.zip",
+                  "📤 Sending to Laptop 0.00%: 0 B / 5.0 MB\na.zip", "✅ Delivered to Laptop:\na.zip (5.0 MB)"], texts
   end
 
   def test_bad_link
@@ -96,7 +106,7 @@ class WorkerTest < Minitest::Test
   def test_a_kept_file_is_sent_without_a_download
     sent = []
     texts = run_job(file: @storage.all.first, path: @path, download: ->(_) { flunk }, send_file: ->(path, _) { sent << path })
-    assert_equal ["📤 Sending to Laptop:\na.mkv (1 B)", "✅ Delivered to Laptop:\na.mkv (1 B)"], texts
+    assert_equal ["📤 Sending to Laptop 0.00%: 0 B / 1 B\na.mkv", "✅ Delivered to Laptop:\na.mkv (1 B)"], texts
     assert_equal [@path], sent
   end
 
@@ -131,8 +141,8 @@ class WorkerTest < Minitest::Test
     end
     start(download: download) do
       a, b, c = %w[a b c].map { |name| add(name) }
-      wait_until { @worker.jobs.first[1] == "⬇️ Downloading:\na (3.0 GB)" }
-      assert_equal [["a", "⬇️ Downloading:\na (3.0 GB)"], ["b", nil], ["c", nil]], @worker.jobs.map { |job, step| [job.file.name, step] }
+      wait_until { @worker.jobs.first[1] == "⬇️ 0.00%: 0 B / 3.0 GB\na" }
+      assert_equal [["a", "⬇️ 0.00%: 0 B / 3.0 GB\na"], ["b", nil], ["c", nil]], @worker.jobs.map { |job, step| [job.file.name, step] }
       assert_equal "📥 For Laptop:\nc (3.0 GB)\n\nWaiting for 2 other files", c.texts.first
 
       assert @worker.cancel(@worker.jobs[1][0].id)
@@ -173,7 +183,7 @@ class WorkerTest < Minitest::Test
       a = ask("a", 1)
       b = ask("b", 2)
       assert_equal "📥 New file:\nb (3.0 GB)\n\nWaiting for 1 other file\nWhere should it go?", b.texts.first
-      wait_until { a.texts.last == "⬇️ Downloading:\na (3.0 GB)\n\nWhere should it go?" }
+      wait_until { a.texts.last == "⬇️ 0.00%: 0 B / 3.0 GB\na\n\nWhere should it go?" }
       assert_equal :asking, a.buttons
       @release << 1
       wait_until { started == %w[a b] }
@@ -205,7 +215,7 @@ class WorkerTest < Minitest::Test
       wait_until { started == %w[a b] }
       assert @worker.choose(@worker.asking(2), LAPTOP)
       assert_nil b.buttons
-      assert_equal "⬇️ Downloading:\nb (3.0 GB)", b.texts.last
+      assert_equal "⬇️ 0.00%: 0 B / 3.0 GB\nb", b.texts.last
       3.times { @release << 1 }
       wait_until { d.texts.last.start_with?("✅ Delivered") }
       assert_equal [["b", %w[a b]], ["d", %w[a b c d]]], sent

@@ -2,6 +2,7 @@ require "fileutils"
 require "json"
 require "net/http"
 require "securerandom"
+require_relative "formats"
 
 module OkuriPetti
   # Downloads a Telegram file with the local Bot API server and moves it to staging.
@@ -49,7 +50,7 @@ module OkuriPetti
             moved_at = clock
             yield bytes if block_given?
           elsif clock - moved_at > @stall_limit
-            raise Error, "no new data for #{@stall_limit / 60} minutes"
+            raise Error, Formats.error(:no_new_data, minutes: @stall_limit / 60)
           end
         end
       rescue Refused => e
@@ -104,7 +105,7 @@ module OkuriPetti
       http.max_retries = 0
       response = http.start { |open| open.post(@uri.path, JSON.generate(file_id: file_id), "Content-Type" => "application/json") }
       answer = JSON.parse(response.body)
-      return answer.dig("result", "file_path") || raise(Error, "Telegram sent no file path") if answer["ok"]
+      return answer.dig("result", "file_path") || raise(Error, Formats.error(:no_file_path)) if answer["ok"]
 
       code = answer["error_code"].to_i
       raise Refused, answer["description"].to_s unless code == 429 || code >= 500
@@ -137,10 +138,10 @@ module OkuriPetti
     end
 
     def stage(path, file)
-      raise Error, "the Bot API server is not in local mode" unless path.start_with?("/")
+      raise Error, Formats.error(:not_local) unless path.start_with?("/")
 
       size = File.size(path)
-      raise Error, "got #{size} bytes instead of #{file.size}" if file.size && size != file.size
+      raise Error, Formats.error(:wrong_size, done: size, total: file.size) if file.size && size != file.size
 
       folder = File.join(@staging_dir, SecureRandom.hex(4))
       FileUtils.mkdir_p(folder)
@@ -149,7 +150,7 @@ module OkuriPetti
       target
     rescue SystemCallError => e
       # The message contains the path, and the path contains the bot token.
-      raise Error, "cannot move the file to staging (#{e.class.name.split('::').last})"
+      raise Error, Formats.error(:cannot_move, reason: e.class.name.split("::").last)
     end
 
     def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)

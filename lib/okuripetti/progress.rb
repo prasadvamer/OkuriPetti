@@ -26,19 +26,23 @@ module OkuriPetti
       self.bytes = (@size.to_i * percent / 100).round
     end
 
-    # " 0.40%", or an empty text.
-    def percent = @percent ? format(" %.2f%%", @percent) : ""
+    def started? = @seen.any?
 
-    # "18 MB / 4.5 GB · 12 MB/s"
-    def details
-      done = Disk.human(@seen.last[1])
-      [@size ? "#{done} / #{Disk.human(@size)}" : done, speed && "#{Disk.human(speed)}/s"].compact.join(" · ")
+    # "0.40%", or nil when the size is not known.
+    def percent = @size && format("%.2f%%", @percent || 0)
+
+    # The values for the formats "downloading" and "sending".
+    def values
+      { percent: percent, done: Disk.human(started? ? @seen.last[1] : 0), total: @size && Disk.human(@size),
+        speed: speed && "#{Disk.human(speed)}/s" }
     end
 
     private
 
     # The first value can be old bytes, from a transfer that goes on. So it needs two.
     def speed
+      return unless started?
+
       (start, before), (now, bytes) = @seen.first, @seen.last
       ((bytes - before) / (now - start)).round if now > start
     end

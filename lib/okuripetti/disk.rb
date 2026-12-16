@@ -1,4 +1,5 @@
 require "open3"
+require_relative "formats"
 
 module OkuriPetti
   # Checks the free space before a download.
@@ -18,7 +19,7 @@ module OkuriPetti
       have = free
       return if have >= need
 
-      raise NotEnoughSpace, "Not enough space: need #{Disk.human(need)}, have #{Disk.human(have)}"
+      raise NotEnoughSpace, Formats.error(:not_enough_space, need: Disk.human(need), have: Disk.human(have))
     end
 
     def free = @paths.map { |path| free_at(path) }.min
@@ -30,8 +31,13 @@ module OkuriPetti
       format(bytes < 10 ? "%.1f %s" : "%.0f %s", bytes, unit)
     end
 
+    # The name as the chat shows it. Telegram moves a long name without spaces to the next line
+    # as a whole. With an invisible space after each _ . and - it can break there. Only for
+    # messages, never for a path.
+    def self.name(file) = file.name.gsub(/[_.-]+(?=.)/) { |mark| "#{mark}\u200B" }
+
     # "a.zip (5.0 MB)"
-    def self.title(file) = [file.name, file.size && "(#{human(file.size)})"].compact.join(" ")
+    def self.title(file) = [name(file), file.size && "(#{human(file.size)})"].compact.join(" ")
 
     private
 

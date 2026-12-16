@@ -41,6 +41,8 @@ The queue is lost when the bot restarts.
 
 The chat stays clean. Your message is deleted as soon as the job has ended, in whatever way, and a command as soon as it is answered. The bot's message follows some seconds later. The times, and the gaps in the `/devices` list, are in `settings.yaml`. A change there works at once. The log keeps the errors.
 
+All texts, icons and buttons of the bot are in `message_formats.yml`, with a sample of each one and when it is shown. A change there works at once too. When it has a mistake, the bot goes on with the old text and the log tells what is wrong.
+
 | Command | What it does |
 | --- | --- |
 | `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. |

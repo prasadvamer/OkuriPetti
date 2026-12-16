@@ -16,7 +16,7 @@ class StorageTest < Minitest::Test
     FileUtils.mkdir_p(dir)
     path = File.join(dir, "#{folder}.bin")
     File.write(path, "x")
-    @storage.delivered(path) if delivered
+    @storage.delivered(path, "TV") if delivered
     FileUtils.touch([dir, *(File.join(dir, ".delivered") if delivered)], mtime: Time.now - hours * 3600)
     path
   end
@@ -52,7 +52,23 @@ class StorageTest < Minitest::Test
   def test_a_file_that_was_deleted_while_it_was_sent
     path = add("aaaaaaa1", hours: 0)
     @storage.delete("aaaaaaa1")
-    @storage.delivered(path)
+    @storage.delivered(path, "TV")
     assert_empty names
+  end
+
+  def test_the_devices_that_have_the_file
+    path = add("aaaaaaa1", hours: 0)
+    assert_equal [false, []], @storage.all.first.then { |file| [file.delivered, file.devices] }
+    ["Anu's 💻 Laptop", "TV", "Anu's 💻 Laptop"].each { |name| @storage.delivered(path, name) }
+    assert_equal [true, ["Anu's 💻 Laptop", "TV"]], @storage.all.first.then { |file| [file.delivered, file.devices] }
+    File.write(File.join(File.dirname(path), ".delivered"), "") # from an older version
+    assert_equal [true, []], @storage.all.first.then { |file| [file.delivered, file.devices] }
+  end
+
+  def test_another_delivery_keeps_the_file_longer
+    path = add("aaaaaaa1", hours: 7, delivered: true)
+    @storage.delivered(path, "TV")
+    @storage.sweep
+    assert_equal %w[aaaaaaa1], names
   end
 end

@@ -6,6 +6,7 @@ require "json"
 require "tempfile"
 require "tmpdir"
 require "webrick"
+require_relative "../lib/okuripetti/formats"
 
 SILENT = Logger.new(IO::NULL)
 
@@ -21,6 +22,9 @@ module NoWaiting
   def self.keep_hours(kind) = kind == :delivered ? 6 : 24
 end
 
+# Without the invisible spaces in the names of files, see Disk.name.
+def visible(text) = text.delete("\u200B")
+
 # Stands in for StatusMessage.
 class FakeStatus
   attr_reader :texts, :keep, :buttons, :message_id
@@ -32,7 +36,7 @@ class FakeStatus
 
   def show(text, buttons: nil)
     @buttons = buttons
-    @texts << text
+    @texts << visible(text)
   end
 
   def finish(text, keep: :error)

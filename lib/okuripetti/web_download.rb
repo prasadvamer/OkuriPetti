@@ -2,6 +2,7 @@ require "fileutils"
 require "net/http"
 require "securerandom"
 require "uri"
+require_relative "formats"
 require_relative "incoming_file"
 
 module OkuriPetti
@@ -35,13 +36,13 @@ module OkuriPetti
     # Returns the link with its real address, name and size.
     def check(link)
       address, response = head(link.url)
-      raise Error, "this is a web page, not a file" if response["content-type"].to_s.match?(%r{\A(text/html|application/xhtml)}i) &&
+      raise Error, Formats.error(:web_page) if response["content-type"].to_s.match?(%r{\A(text/html|application/xhtml)}i) &&
                                                         !response["content-disposition"].to_s.match?(/attachment/i)
 
       size = response["content-range"] ? response["content-range"][%r{/(\d+)\z}, 1] : response["content-length"]
       link.with(url: address.to_s, name: file_name(response, address), size: size&.to_i)
     rescue *LOST => e
-      raise Error, "cannot reach the server (#{e.class.name.split('::').last})"
+      raise Error, Formats.error(:cannot_reach, reason: e.class.name.split("::").last)
     end
 
     # Returns the path of the staged file. Calls the block with the downloaded bytes.
@@ -76,9 +77,9 @@ module OkuriPetti
 
         address = parse(URI.join(address, escape(response["location"])).to_s)
       end
-      raise Error, "too many redirects"
+      raise Error, Formats.error(:too_many_redirects)
     rescue URI::Error
-      raise Error, "the link is not valid"
+      raise Error, Formats.error(:bad_link)
     end
 
     def connect(address, method, headers, &block)
@@ -98,12 +99,12 @@ module OkuriPetti
         before = file.pos
         receive(file, link, &progress)
       rescue Interrupted, *LOST => e
-        raise Error, "cannot write the file (disk full)" if e.is_a?(Errno::ENOSPC)
+        raise Error, Formats.error(:disk_full) if e.is_a?(Errno::ENOSPC)
 
         failures = file.pos > before ? 1 : failures + 1
         if failures >= @tries
           # Other messages can contain the address, which must not get into the chat.
-          raise Error, "the connection was lost (#{e.is_a?(Interrupted) ? e.message : e.class.name.split('::').last})"
+          raise Error, Formats.error(:connection_lost, reason: e.is_a?(Interrupted) ? e.message : e.class.name.split("::").last)
         end
 
         @logger.warn("Link: #{e.class}, going on at #{file.pos} bytes")
@@ -129,20 +130,20 @@ module OkuriPetti
           next if clock - shown_at < @interval
 
           shown_at = clock
-          raise Error, "the disk is almost full" if link.size.nil? && @space_left.call < 1_000_000_000
+          raise Error, Formats.error(:disk_almost_full) if link.size.nil? && @space_left.call < 1_000_000_000
 
           yield file.pos if block_given?
         end
       end
-      raise Interrupted, "got #{file.pos} of #{link.size} bytes" if link.size && file.pos < link.size
-      raise Error, "got #{file.pos} bytes instead of #{link.size}" if link.size && file.pos > link.size
+      raise Interrupted, Formats.error(:incomplete, done: file.pos, total: link.size) if link.size && file.pos < link.size
+      raise Error, Formats.error(:wrong_size, done: file.pos, total: link.size) if link.size && file.pos > link.size
     end
 
     def accept(response, file)
       case response
       when Net::HTTPPartialContent
         start = response["content-range"].to_s[/bytes (\d+)-/, 1].to_i
-        raise Error, "the server sent the wrong part of the file" if start != file.pos
+        raise Error, Formats.error(:wrong_part) if start != file.pos
       when Net::HTTPSuccess # the whole file: the server cannot continue, or the file has changed
         file.rewind
         file.truncate(0)
@@ -173,11 +174,11 @@ module OkuriPetti
 
     def parse(url)
       address = URI.parse(escape(url))
-      raise Error, "the link is not valid" unless address.is_a?(URI::HTTP) && !address.host.to_s.empty?
+      raise Error, Formats.error(:bad_link) unless address.is_a?(URI::HTTP) && !address.host.to_s.empty?
 
       address
     rescue URI::Error
-      raise Error, "the link is not valid"
+      raise Error, Formats.error(:bad_link)
     end
 
     # Links often contain letters or spaces that should be escaped.

@@ -1,11 +1,11 @@
 require_relative "devices"
 require_relative "disk"
+require_relative "formats"
 require_relative "incoming_file"
 require_relative "link"
 require_relative "status_message"
 require_relative "storage"
 require_relative "taildrop"
-require_relative "text"
 require_relative "web_download"
 require_relative "worker"
 
@@ -13,18 +13,7 @@ module OkuriPetti
   # Decides what to do with each Telegram message and each pressed button.
   class MessageHandler
     UPDATES = %w[message callback_query].freeze
-    HELP = "Send me any 📁 File or 🔗 Link".freeze
-    # name => [icon, what it does]. For /start and for the menu.
-    COMMANDS = {
-      "files" => ["📗", "sends a file to a device"],
-      "status" => ["⏳", "shows current file status"],
-      "devices" => ["📱", "shows connected devices & status"],
-      "retry" => ["🔁", "tries the last failed one again"]
-    }.freeze
-    OLD_BUTTON = "This button is old. Send the file or link again.".freeze
-    FILE_GONE = "This file is not kept any more.".freeze
-    DOWNLOADED = "Already downloaded. Send it with /files.".freeze
-    ENDED = "This one has already ended.".freeze
+    COMMANDS = %w[files status devices retry].freeze # for /start and for the menu
     LIST_LIMIT = 15 # with long names, more do not fit into one message
     INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
     CANCEL = "cancel".freeze
@@ -54,8 +43,9 @@ module OkuriPetti
 
     # The menu button next to the text field of Telegram.
     def set_menu
-      entries = { "start" => ["👋", "shows all commands"], **COMMANDS }
-      @api.set_my_commands(commands: entries.map { |name, (icon, text)| { command: name, description: "#{icon} #{text.capitalize}" } })
+      @api.set_my_commands(commands: ["start", *COMMANDS].map do |name|
+        { command: name, description: "#{Formats.text("commands.#{name}.icon")} #{Formats.text("commands.#{name}.text").capitalize}" }
+      end)
     rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
       @logger.warn("Could not set the command menu (#{e.class})")
     end
@@ -84,7 +74,7 @@ module OkuriPetti
         command(message)
       end
     rescue Devices::Error, Taildrop::Error => e
-      status_for(message).finish("❌ #{e.message}")
+      status_for(message).finish(Formats.text("failed", error: e.message))
     end
 
     def command(message)
@@ -94,7 +84,7 @@ module OkuriPetti
       when "status" then status(message)
       when "retry"
         status = own_status(message)
-        @worker.retry_failed(status) ? forget(message) : reply(message, "No 📁 File or 🔗 Link to retry now.")
+        @worker.retry_failed(status) ? forget(message) : reply(message, Formats.text("retry.empty"))
       else
         # Also removes the buttons that another program left at the bottom of the chat.
         reply(message, help, reply_markup: { remove_keyboard: true })
@@ -103,19 +93,26 @@ module OkuriPetti
 
     def files(message)
       files = @storage.all
-      return reply(message, "No 📁 File is kept now.") if files.empty?
+      return reply(message, Formats.text("files.empty")) if files.empty?
 
-      list = numbered(files, per_row: 5, head: "📗 Kept files\n✅ already delivered  ❌ not yet",
-                             tail: "Select a file with the numbers below.") do |file|
-        ["#{file.delivered ? '✅' : '❌'} #{Disk.title(file)}", "file:#{file.folder}"]
+      list = numbered(files, per_row: 5, head: Formats.text("files.head"), tail: Formats.text("files.tail")) do |file, number|
+        [Formats.text("files.file", number: number, title: Disk.title(file), devices: sent_to(file)), "file:#{file.folder}"]
       end
       menu(own_status(message), *list)
       forget(message)
     end
 
+    # A line for each device that has the file, or nil when there is none.
+    def sent_to(file)
+      return unless file.delivered
+
+      names = file.devices.empty? ? [Formats.text("files.unknown_device")] : file.devices
+      names.map { |name| Formats.text("files.device", indent: INDENT, device: name) }.join("\n")
+    end
+
     def status(message)
       list = queue_list
-      return reply(message, "No 📁 File or 🔗 Link is waiting to be sent now.") unless list
+      return reply(message, Formats.text("status.empty")) unless list
 
       status = own_status(message)
       menu(status, *list)
@@ -128,8 +125,9 @@ module OkuriPetti
       jobs = @worker.jobs
       return if jobs.empty?
 
-      numbered(jobs, per_row: 2, head: "Current Queue", button: " 🛑 Cancel") do |job, step|
-        [step || Text.file("⏳ Waiting:", Disk.title(job.file)), "ask:#{job.id}"]
+      numbered(jobs, per_row: 2, head: Formats.text("status.head"), button: "buttons.cancel_number") do |(job, step), number|
+        values = step ? { step: step } : { title: Disk.title(job.file) }
+        [Formats.text(step ? "status.running" : "status.waiting", number: number, **values), "ask:#{job.id}"]
       end
     end
 
@@ -150,24 +148,25 @@ module OkuriPetti
 
     # The message has the full names, and each button only the number of its line. Telegram
     # cuts and centers the text of a button, so names there are hard to read.
-    # The block returns the line and the data of the button.
+    # The block gets the number, and returns the line and the data of the button.
+    # button: the format of its text.
     # Returns the text and the buttons.
-    def numbered(items, per_row:, head:, tail: nil, button: "")
+    def numbered(items, per_row:, head:, tail: nil, button: "buttons.number")
       rows = items.first(LIST_LIMIT).each_with_index.map do |item, index|
-        line, data = yield item
         number = (index + 1).digits.reverse.map { |digit| "#{digit}\uFE0F\u20E3" }.join # 1️⃣
-        ["#{number} #{line}", { text: "#{number}#{button}", callback_data: data }]
+        line, data = yield item, number
+        [line, { text: Formats.text(button, number: number), callback_data: data }]
       end
-      more = "… and #{items.size - LIST_LIMIT} more" if items.size > LIST_LIMIT
+      more = Formats.text("more", count: items.size - LIST_LIMIT) if items.size > LIST_LIMIT
       [[head, *rows.map(&:first), more, tail].compact.join("\n\n"), rows.map(&:last).each_slice(per_row).to_a]
     end
 
     # Nothing stops before the user says yes. The button has the id of the job, so a late
     # tap can never stop another one.
     def confirm(status, job)
-      menu(status, Text.file("🛑 Cancel this one?", Disk.title(job.file), job.device && "For #{job.device.title}"),
-           [[{ text: "🛑 Yes, cancel", callback_data: "stop:#{job.id}" }],
-            [{ text: "🟢 No, keep it", callback_data: "close" }]])
+      menu(status, Formats.text("confirm_cancel", title: Disk.title(job.file), device: job.device&.title),
+           [[{ text: Formats.text("buttons.yes_cancel"), callback_data: "stop:#{job.id}" }],
+            [{ text: Formats.text("buttons.no_cancel"), callback_data: "close" }]])
     end
 
     # Shows a list with buttons, which goes away when nobody taps one.
@@ -194,18 +193,18 @@ module OkuriPetti
       action, id, device_id = query.data.split(":", 3)
       case action
       when "file", "send"
-        file = @storage.find(id) or return answer(query, FILE_GONE)
+        file = @storage.find(id) or return answer(query, Formats.error(:not_kept))
         action == "file" ? choose(query, status, file) : send_again(query, status, file, device_id)
       when "drop"
         @storage.delete(id)
-        answer(query, "Deleted")
+        tapped(query, :deleted)
         close(status)
       when "ask"
         job, = @worker.jobs.find { |found, _step| found.id == id }
-        answer(query, job ? nil : ENDED)
+        job ? answer(query) : tapped(query, :ended)
         job ? confirm(status, job) : close(status)
       when "stop"
-        answer(query, @worker.cancel(id) ? nil : ENDED)
+        @worker.cancel(id) ? answer(query) : tapped(query, :ended)
         close(status)
       when "close"
         answer(query)
@@ -214,13 +213,13 @@ module OkuriPetti
     end
 
     def choose(query, status, file)
-      buttons = device_buttons("send:#{file.folder}:") << [{ text: "🗑 Delete this file", callback_data: "drop:#{file.folder}" }]
-      menu(status, Text.file("📗 Kept file:", Disk.title(file), Worker::QUESTION), buttons)
+      buttons = device_buttons("send:#{file.folder}:") << [{ text: Formats.text("buttons.delete"), callback_data: "drop:#{file.folder}" }]
+      menu(status, Formats.text("kept_file", title: Disk.title(file), question: Formats.text("question")), buttons)
       answer(query)
     end
 
     def send_again(query, status, file, device_id)
-      device = @devices.find(device_id) or return answer(query, OLD_BUTTON)
+      device = @devices.find(device_id) or return tapped(query, :old_button)
       return answer(query) unless first_tap?(query)
 
       @menus.delete(status.message_id) # it shows the job from now on
@@ -246,22 +245,22 @@ module OkuriPetti
     # The question is a reply to the file. So the button brings the file back with it,
     # and it still works after a restart of the bot.
     def ask(status, file)
-      buttons = device_buttons(DEVICE) << [{ text: "🛑 Cancel", callback_data: CANCEL }]
+      buttons = device_buttons(DEVICE) << [{ text: Formats.text("buttons.cancel"), callback_data: CANCEL }]
       @worker.add(file, nil, status, buttons: buttons)
     end
 
     # Downloads only when the link leads to a file.
     def check(status, link)
-      status.show("🔎 Checking the link")
+      status.show(Formats.text("checking_link"))
       checked = @web.check(link)
       ask(status, link.with(name: checked.name, size: checked.size)) # the real address can expire
     rescue WebDownload::Error => e
-      status.finish("❌ Link failed: #{e.message}")
+      status.finish(Formats.text("link_failed", error: e.message))
     rescue Devices::Error => e
-      status.finish("❌ #{e.message}")
+      status.finish(Formats.text("failed", error: e.message))
     rescue StandardError => e
       @logger.error("#{e.class} in #{e.backtrace&.first}")
-      status.finish("❌ Failed: unexpected error, see the log")
+      status.finish(Formats.text("failed", error: Formats.error(:unexpected)))
     end
 
     # message: from the user. message_id: of the bot's message, when there is one already.
@@ -281,15 +280,15 @@ module OkuriPetti
       return menu_button(query) if query.data.match?(MENU)
 
       question = query.message
-      return answer(query, DOWNLOADED) if @worker.kept?(question.message_id)
+      return tapped(query, :already_downloaded) if @worker.kept?(question.message_id)
 
       job = @worker.asking(question.message_id)
       original = question.reply_to_message if question.respond_to?(:reply_to_message)
       file = source(original) if original
-      return answer(query, OLD_BUTTON) unless job || file
+      return tapped(query, :old_button) unless job || file
 
       device = @devices.find(query.data.delete_prefix(DEVICE)) unless query.data == CANCEL
-      return answer(query, OLD_BUTTON) unless device || query.data == CANCEL
+      return tapped(query, :old_button) unless device || query.data == CANCEL
 
       return answer(query) unless first_tap?(query)
 
@@ -298,12 +297,17 @@ module OkuriPetti
 
       # The bot was restarted and does not know the question any more.
       status = status_for(original, message_id: question.message_id)
-      device ? @worker.add(file, device, status) : status.finish("🛑 Cancelled")
+      device ? @worker.add(file, device, status) : status.finish(Formats.text("cancelled"))
     rescue Devices::Error => e
       answer(query, e.message)
     end
 
-    def help = [HELP, *COMMANDS.map { |name, (icon, text)| "#{icon} /#{name} #{text}" }].join(gap(:owners))
+    def help
+      commands = COMMANDS.map do |name|
+        Formats.text("start.command", name: name, icon: Formats.text("commands.#{name}.icon"), text: Formats.text("commands.#{name}.text"))
+      end
+      [Formats.text("start.head"), *commands].join(gap(:owners))
+    end
 
     # The line breaks between two points of a list.
     def gap(kind) = "\n" * (@settings.blank_lines(kind) + 1)
@@ -311,12 +315,18 @@ module OkuriPetti
     def device_list
       groups = @taildrop.online(@devices.all).group_by { |device, _online| device.owner }
       groups.flat_map do |owner, devices|
-        lines = devices.map { |device, online| "#{device.label}: #{online ? 'online' : 'offline'}" }
-        next lines.map { |line| "• #{line}" } unless owner # each is a point of its own
+        lines = devices.map do |device, online|
+          Formats.text(owner ? "devices.device" : "devices.device_without_owner",
+                       label: device.label, state: Formats.text(online ? "devices.online" : "devices.offline"))
+        end
+        next lines unless owner # each is a point of its own
 
-        "• #{owner}\n#{lines.map { |line| INDENT + line }.join(gap(:devices))}"
+        "#{Formats.text('devices.owner', owner: owner)}\n#{lines.map { |line| INDENT + line }.join(gap(:devices))}"
       end.join(gap(:owners))
     end
+
+    # key: under "taps" in the formats.
+    def tapped(query, key) = answer(query, Formats.text("taps.#{key}"))
 
     # Telegram refuses the answer when the tap is too old. That must not stop the job.
     def answer(query, text = nil)

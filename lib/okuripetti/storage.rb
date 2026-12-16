@@ -4,11 +4,14 @@ module OkuriPetti
   # The downloaded files. Each one has its own folder in staging: <8 letters>/<name>.
   # They stay for some hours, so that they can be sent to another device or sent again.
   class Storage
-    # delivered: at least one device has the file.
-    Kept = Data.define(:path, :name, :size, :delivered) do
+    # delivered: at least one device has the file. devices: the names of those that we know.
+    Kept = Data.define(:path, :name, :size, :delivered, :devices) do
+      def initialize(devices: [], **others) = super
+
       def folder = File.basename(File.dirname(path))
     end
     FOLDER = /\A\h{8}\z/
+    # A line for each device that has the file. Empty when it was sent by an older version.
     MARK = ".delivered".freeze # its time is the time of the last delivery. No downloaded file starts with a dot.
 
     # server_dirs: a pattern for the folders where the Bot API server puts its own files.
@@ -26,8 +29,11 @@ module OkuriPetti
 
     def find(folder) = all.find { |file| file.folder == folder }
 
-    def delivered(path)
-      FileUtils.touch(File.join(File.dirname(path), MARK))
+    # device: its name, as the user sees it.
+    def delivered(path, device)
+      mark = File.join(File.dirname(path), MARK)
+      names = File.exist?(mark) ? lines(mark) : []
+      File.write(mark, [*names, device].uniq.join("\n")) # also sets the time
     rescue Errno::ENOENT
       nil # deleted while it was sent
     end
@@ -64,10 +70,13 @@ module OkuriPetti
       path = File.join(dir, name)
       mark = File.join(dir, MARK)
       delivered = File.exist?(mark)
-      [Kept.new(path: path, name: name, size: File.size(path), delivered: delivered), File.mtime(delivered ? mark : dir)]
+      [Kept.new(path: path, name: name, size: File.size(path), delivered: delivered,
+                devices: delivered ? lines(mark) : []), File.mtime(delivered ? mark : dir)]
     rescue Errno::ENOENT
       nil # just deleted
     end
+
+    def lines(mark) = File.read(mark, encoding: "UTF-8").split("\n")
 
     def old?(time, kind) = Time.now - time >= @settings.keep_hours(kind) * 3600
 
