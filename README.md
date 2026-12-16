@@ -2,9 +2,9 @@
 
 The name is Japanese 送り (okuri, sending) and Malayalam പെട്ടി (petti, box).
 
-Give a file or a download link to a private Telegram bot and the file lands on one of your own devices. Files can be larger than 3 GB.
+A little box for sending files to the people you love, however far away. Drop a file or a link into Telegram, pick their device, and OkuriPetti delivers it straight there over Tailscale. Made for a few people, close at heart.
 
-Forward a file or send an HTTP(S) download link, tap a device, and the bot downloads the file and sends it there with Tailscale.
+Files can be larger than 3 GB. A link must be an HTTP(S) download link, see [Links](#links).
 
 ## Setup
 
@@ -55,7 +55,7 @@ Tailscale runs in its own container and joins your network as `okuripetti`. Noth
 docker compose exec tailscale tailscale up --hostname=okuripetti
 ```
 
-Open the link that it prints and log in with the same account as your devices. The login stays in the Docker volume `okuripetti_ts-state`.
+Open the link that it prints and log in with the same Tailscale account as the devices that will receive files. The login stays in the Docker volume `okuripetti_ts-state`.
 
 - In the [admin console](https://login.tailscale.com/admin/settings/general), turn on **Send Files**.
 - On the [Machines page](https://login.tailscale.com/admin/machines), open the menu of `okuripetti` and choose **Disable key expiry**. Otherwise the login ends after some months.
