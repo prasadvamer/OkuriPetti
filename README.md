@@ -1,5 +1,9 @@
 # OkuriPetti
 
+<div align="center">
+  <img src="assets/logo/cover-globe.png" alt="OkuriPetti cover" width="640">
+</div>
+
 The name is Japanese 送り (okuri, sending) and Malayalam പെട്ടി (petti, box).
 
 A little box for sending files to the people you love, however far away. Drop a file or a link into Telegram, pick their device, and OkuriPetti delivers it straight there over Tailscale. Made for a few people, close at heart.
