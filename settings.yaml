@@ -9,15 +9,15 @@ keep_error_seconds: 10
 keep_result_seconds: 20
 
 # The lists with buttons of /files and /status, when nobody taps
-keep_list_seconds: 120
+keep_list_seconds: 60
 
 # How long the downloaded files stay on the home machine, in hours. 0.5 is half an hour.
 
 # Delivered to a device. Until then /files can send it to another one.
-keep_delivered_hours: 6
+keep_delivered_hours: 168
 
 # Not delivered, or left over from a download that was stopped
-keep_failed_hours: 24
+keep_failed_hours: 169
 
 # Empty lines in the lists. Whole numbers only, Telegram has no half lines.
 # "owners" is the gap between two • points, also for devices without an owner, and between
