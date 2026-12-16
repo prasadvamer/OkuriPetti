@@ -10,14 +10,17 @@ module OkuriPetti
   # server's temp folder to see the progress.
   class TelegramDownload
     class Error < StandardError; end
+    # The server answered with an error.
+    class Refused < Error; end
 
     # The server closes a quiet connection after some minutes, but goes on downloading.
     # So we ask again, and give up only when no new bytes arrive for STALL_LIMIT.
     READ_TIMEOUT = 240
     STALL_LIMIT = 600
 
+    # tries: how often we continue a refused download without getting a single new byte.
     def initialize(token:, api_url:, staging_dir:, logger:, interval: 3, read_timeout: READ_TIMEOUT,
-                   stall_limit: STALL_LIMIT, server_dir: "/var/lib/telegram-bot-api")
+                   stall_limit: STALL_LIMIT, tries: 5, pause: 10, server_dir: "/var/lib/telegram-bot-api")
       @uri = URI("#{api_url}/bot#{token}/getFile")
       @staging_dir = staging_dir
       @temp_dir = File.join(server_dir, token, "temp")
@@ -25,25 +28,42 @@ module OkuriPetti
       @interval = interval
       @read_timeout = read_timeout
       @stall_limit = stall_limit
+      @tries = tries
+      @pause = pause
       @lock = Mutex.new
       @abandoned = {} # key of the file => [the thread that asks for it, the names of its parts]
     end
 
     # Returns the path of the staged file. Calls the block with the downloaded bytes.
     def call(file)
-      before = parts
-      moved_at = clock
-      bytes = 0
-      request = take_back(file) || ask(file.id)
-      until request.join(@interval)
-        now = downloaded(before)
-        if now > bytes
-          bytes = now
-          moved_at = clock
-          yield bytes if block_given?
-        elsif clock - moved_at > @stall_limit
-          raise Error, "no new data for #{@stall_limit / 60} minutes"
+      failures = 0
+      begin
+        before = parts
+        moved_at = clock
+        bytes = 0
+        request = (take_back(file) if failures.zero?) || ask(file.id)
+        until request.join(@interval)
+          now = downloaded(before)
+          if now > bytes
+            bytes = now
+            moved_at = clock
+            yield bytes if block_given?
+          elsif clock - moved_at > @stall_limit
+            raise Error, "no new data for #{@stall_limit / 60} minutes"
+          end
         end
+      rescue Refused => e
+        # Telegram can refuse a file in the middle of a download ("temporarily unavailable").
+        # The server keeps the part that it has. Without any data the file itself is the problem.
+        bytes = [bytes, downloaded(before)].max
+        raise if bytes.zero? && failures.zero?
+
+        failures = bytes.positive? ? 1 : failures + 1
+        raise if failures >= @tries
+
+        @logger.warn("getFile: #{e.message}. Trying again after #{bytes} bytes")
+        sleep(@pause)
+        retry
       end
       stage(request.value, file)
     ensure
@@ -87,7 +107,7 @@ module OkuriPetti
       return answer.dig("result", "file_path") || raise(Error, "Telegram sent no file path") if answer["ok"]
 
       code = answer["error_code"].to_i
-      raise Error, answer["description"].to_s unless code == 429 || code >= 500
+      raise Refused, answer["description"].to_s unless code == 429 || code >= 500
 
       @logger.warn("getFile: error #{code}, asking again")
       nil

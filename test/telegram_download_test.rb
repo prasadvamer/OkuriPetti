@@ -68,6 +68,34 @@ class TelegramDownloadTest < Minitest::Test
     @answer = ->(_) { { ok: false, error_code: 400, description: "Bad Request: wrong file_id" } }
     error = assert_raises(OkuriPetti::TelegramDownload::Error) { download.call(file(10)) }
     assert_match "wrong file_id", error.message
+    assert_equal 1, @calls # no data, so no other try
+  end
+
+  REFUSED = { ok: false, error_code: 400, description: "Bad Request: wrong file_id or the file is temporarily unavailable" }.freeze
+
+  def receive(bytes) = File.open(File.join(@temp, "7"), "a") { |part| part.write("a" * bytes); part.fsync }
+
+  def test_goes_on_when_telegram_refuses_in_the_middle
+    @answer = lambda do |call|
+      receive(50_000) if call != 2 # the second try brings nothing
+      sleep 0.15
+      call < 4 ? REFUSED : finished(10)
+    end
+    seen = []
+    assert File.exist?(download(pause: 0, tries: 3).call(file(10)) { |bytes| seen << bytes })
+    assert_equal 4, @calls
+    assert_operator seen.last, :>=, 150_000 # the old part counts too
+  end
+
+  def test_gives_up_when_telegram_goes_on_refusing
+    @answer = lambda do |call|
+      receive(50_000) if call == 1
+      sleep 0.15
+      REFUSED
+    end
+    error = assert_raises(OkuriPetti::TelegramDownload::Error) { download(pause: 0, tries: 3).call(file(10)) }
+    assert_match "temporarily unavailable", error.message
+    assert_equal 3, @calls
   end
 
   def test_wrong_size
