@@ -20,12 +20,6 @@ variable "region" {
   type        = string
 }
 
-variable "tailscale_auth_key" {
-  description = "Tailscale auth key. No tag, because Taildrop does not work with tagged devices."
-  type        = string
-  sensitive   = true
-}
-
 # The defaults fit, change them only if needed
 
 variable "availability_domain_number" {

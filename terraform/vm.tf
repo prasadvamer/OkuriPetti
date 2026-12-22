@@ -2,28 +2,7 @@ locals {
   # Git ignores this folder. README.md tells how to make the files in it.
   credentials = "${path.module}/credentials"
 
-  shape     = "VM.Standard.A1.Flex"
-  setup_dir = "/root/okuripetti-setup"
-
-  # .env and devices.yaml in this folder are for production. Those in the project folder are for
-  # development, and Terraform does not use them.
-  setup_files = {
-    "setup.sh"     = file("${path.module}/setup.sh")
-    "env"          = file("${path.module}/.env")
-    "devices.yaml" = file("${path.module}/devices.yaml")
-    "deploy_key"   = file("${local.credentials}/git_deploy_key")
-    "ts_auth_key"  = var.tailscale_auth_key
-  }
-
-  cloud_config = {
-    write_files = [for name, content in local.setup_files : {
-      path        = "${local.setup_dir}/${name}"
-      permissions = "0600"
-      encoding    = "b64"
-      content     = base64encode(content)
-    }]
-    runcmd = [["bash", "${local.setup_dir}/setup.sh", var.repo_ssh_url]]
-  }
+  shape = "VM.Standard.A1.Flex"
 }
 
 data "oci_identity_availability_domains" "all" {
@@ -68,10 +47,9 @@ resource "oci_core_instance" "vm" {
 
   metadata = {
     ssh_authorized_keys = file("${local.credentials}/vm_ssh_key.pub")
-    user_data           = base64encode("#cloud-config\n${yamlencode(local.cloud_config)}")
   }
 
-  # These only matter at the first boot. Without this, a newer Ubuntu image or a change in .env
+  # These only matter at the first boot. Without this, a newer Ubuntu image or another SSH key
   # could replace the VM and delete the kept files.
   lifecycle {
     ignore_changes = [metadata, source_details[0].source_id]
