@@ -36,10 +36,12 @@ Only Docker is needed. Ruby and the gems live inside the container.
 
 Then send the bot a file or a link. The download starts at once, and the same message shows the progress and asks for the device. You can tap a device while it waits or downloads, or not at all:
 
-- The files are downloaded one after the other, in the order in which you sent them.
-- With a device, the file is sent as soon as it is downloaded, and then the next download starts.
+- Files for different devices are downloaded and sent at the same time, up to three. The next one waits until one of them has ended.
+- Files for the same device go one after the other, in the order in which they came.
+- As long as you have not tapped a device, a file waits only for your other files without a device. After the tap it waits only for that device.
 - Without a device, the bot keeps the file and goes on with the next one. The question goes away, and `/files` sends the file.
-- A file from `/files` does not wait for a download.
+- The same Telegram file for two devices is downloaded one after the other. It is faster to send it once, and then again from `/files`.
+- A file from `/files` does not wait for a download, and does not count for the three.
 
 The queue is lost when the bot restarts.
 
@@ -52,7 +54,7 @@ All texts, icons and buttons of the bot are in `message_formats.yml`, with a sam
 | `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. |
 | `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current. Each one has a cancel button, which asks before it stops anything. A file that was already downloaded completely stays in `/files`. |
 | `/devices` | Shows the connected devices and their status. |
-| `/retry` | Tries the last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
+| `/retry` | Tries your last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
 
 The Telegram server cannot stop a download. After a cancel it goes on in the background, and then the bot deletes the file. A download from a link stops at once.
 

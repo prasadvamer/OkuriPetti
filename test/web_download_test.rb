@@ -69,6 +69,17 @@ class WebDownloadTest < Minitest::Test
     assert_equal [nil, "bytes=100000-", "bytes=200000-"], @requests.map { |request| request[2]["range"] }
   end
 
+  def test_two_links_at_the_same_time
+    @thread.kill.join
+    @thread = Thread.new { loop { Thread.new(@server.accept) { |socket| serve(socket) } } }
+    servers = %w[/a /b].to_h { |path| [path, file_server(piece: 100_000, etag: -> { "\"#{path}\"" })] }
+    @answer = ->(method, path, headers) { sleep 0.02; servers[path].call(method, path, headers) }
+    source = web
+    paths = servers.keys.map { |path| Thread.new { source.call(link(path, size: BODY.size)) } }.map(&:value)
+    paths.each { |path| assert_equal BODY, File.binread(path) }
+    @requests.each { |_method, path, headers| assert_includes [nil, "\"#{path}\""], headers["if-range"] }
+  end
+
   def test_starts_again_when_the_server_cannot_continue
     calls = 0
     whole = file_server(ranges: false)

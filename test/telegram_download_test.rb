@@ -147,6 +147,32 @@ class TelegramDownloadTest < Minitest::Test
     assert_equal 1, @calls
   end
 
+  # Two downloads whose parts are both in the temp folder.
+  def test_two_downloads_show_their_own_progress
+    go_on = { "1" => Queue.new, "2" => Queue.new }
+    @server.mount_proc("/bot#{TOKEN}/getFile") do |request, response|
+      id = JSON.parse(request.body)["file_id"]
+      part = File.join(@temp, "part#{id}")
+      File.write(part, "a" * 100_000 * id.to_i)
+      go_on[id].pop
+      File.delete(part)
+      path = File.join(@dir, TOKEN, "file_#{id}")
+      File.write(path, id * 10)
+      response.body = JSON.generate(ok: true, result: { file_path: path })
+    end
+    source = download
+    seen = { "1" => [], "2" => [] }
+    threads = %w[1 2].map do |id|
+      thread = Thread.new { source.call(file(10).with(id: id, key: id)) { |bytes| seen[id] << bytes } }
+      wait_until { seen[id].any? }
+      thread
+    end
+    go_on.each_value { |queue| queue << 1 }
+    assert_equal ["1" * 10, "2" * 10], threads.map { |thread| File.read(thread.value) }
+    assert_operator seen["1"].max, :<, 150_000
+    assert_operator seen["2"].min, :>=, 200_000
+  end
+
   def test_errors_do_not_show_the_token
     @answer = ->(_) { { ok: true, result: { file_path: File.join(@dir, TOKEN, "gone") } } }
     error = assert_raises(OkuriPetti::TelegramDownload::Error) { download.call(file(10)) }

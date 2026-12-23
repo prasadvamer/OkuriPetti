@@ -8,19 +8,38 @@ module OkuriPetti
 
     MARGIN = 1.1 # file size + 10%
 
+    # The space for a running download. used: the bytes that are already on the disk.
+    Space = Struct.new(:size, :used) do
+      def missing = [size - used, 0].max
+    end
+
     # paths: folders on every disk that the file will use up. With Docker Desktop the
     # volume is inside a virtual disk, which can promise more than the real disk has.
     def initialize(paths)
       @paths = paths
+      @spaces = []
+      @lock = Mutex.new
     end
 
-    def check(size)
-      need = (size * MARGIN).ceil
-      have = free
-      return if have >= need
+    # Keeps the space for a download while the block runs, so that the others cannot promise it
+    # to their files too. The block gets a Space. size: nil when nobody knows it.
+    def reserve(size)
+      space = Space.new(size ? (size * MARGIN).ceil : 0, 0)
+      @lock.synchronize do
+        have = free - @spaces.sum(&:missing)
+        if size && have < space.size
+          raise NotEnoughSpace, Formats.error(:not_enough_space, need: Disk.human(space.size), have: Disk.human([have, 0].max))
+        end
 
-      raise NotEnoughSpace, Formats.error(:not_enough_space, need: Disk.human(need), have: Disk.human(have))
+        @spaces << space
+      end
+      yield space
+    ensure
+      @lock.synchronize { @spaces.delete_if { |other| other.equal?(space) } }
     end
+
+    # What is left when all running downloads have ended.
+    def available = @lock.synchronize { free - @spaces.sum(&:missing) }
 
     def free = @paths.map { |path| free_at(path) }.min
 

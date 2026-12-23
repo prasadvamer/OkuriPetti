@@ -7,6 +7,8 @@ class WorkerTest < Minitest::Test
   FILE = OkuriPetti::IncomingFile.new(id: "x", name: "a.mkv", size: 3_000_000_000)
   LAPTOP = OkuriPetti::Devices::Device.new(id: "laptop", label: "Laptop", tailscale_name: "my-laptop")
 
+  TV = LAPTOP.with(id: "tv", label: "TV", tailscale_name: "my-tv")
+
   def setup
     @staging = Dir.mktmpdir
     @storage = OkuriPetti::Storage.new(@staging, settings: NoWaiting, logger: SILENT)
@@ -126,8 +128,8 @@ class WorkerTest < Minitest::Test
     @thread&.each { |thread| thread.kill.join }
   end
 
-  def add(name = "a.mkv")
-    FakeStatus.new.tap { |status| @worker.add(FILE.with(name: name), LAPTOP, status) }
+  def add(name = "a.mkv", device = LAPTOP, chat: 1)
+    FakeStatus.new(chat_id: chat).tap { |status| @worker.add(FILE.with(name: name, key: name), device, status) }
   end
 
   def test_queue_and_cancel
@@ -159,8 +161,8 @@ class WorkerTest < Minitest::Test
   end
 
   # A file without a device.
-  def ask(name, message_id)
-    FakeStatus.new(message_id).tap { |status| @worker.add(FILE.with(name: name), nil, status, buttons: :asking) }
+  def ask(name, message_id, chat: 1)
+    FakeStatus.new(message_id, chat_id: chat).tap { |status| @worker.add(FILE.with(name: name, key: name), nil, status, buttons: :asking) }
   end
 
   # Downloads that end when the test says so. Returns the names in their order.
@@ -201,25 +203,149 @@ class WorkerTest < Minitest::Test
     end
   end
 
-  def test_first_come_first_served_also_with_a_device
+  def test_first_come_first_served_for_one_device
     started = []
     sent = []
-    start(download: downloads(started), send_file: ->(path, _) { sent << [File.basename(path), started.dup] }) do
-      _a, b, _c, d = %w[a b c d].each_with_index.map { |name, index| ask(name, index + 1) }
+    start(download: downloads(started), send_file: ->(path, _) { sent << File.basename(path) }) do
+      a, b, c = %w[a b c].map { |name| add(name) }
       wait_until { started == %w[a] }
-      assert @worker.choose(@worker.asking(4), LAPTOP)
-      assert_equal "📥 For Laptop:\nd (3.0 GB)\n\nWaiting for 3 other files", d.texts.last
-      assert_nil d.buttons
-      assert_equal %w[a b c d], @worker.jobs.map { |job, _step| job.file.name }
-      @release << 1
-      wait_until { started == %w[a b] }
-      assert @worker.choose(@worker.asking(2), LAPTOP)
-      assert_nil b.buttons
-      assert_equal "⬇️ 0.00%: 0 B / 3.0 GB\nb", b.texts.last
+      assert_equal "📥 For Laptop:\nc (3.0 GB)\n\nWaiting for 2 other files", c.texts.last
+      sleep 0.1
+      assert_equal %w[a], started
       3.times { @release << 1 }
-      wait_until { d.texts.last.start_with?("✅ Delivered") }
-      assert_equal [["b", %w[a b]], ["d", %w[a b c d]]], sent
+      wait_until { [a, b, c].all? { |status| status.texts.last.start_with?("✅ Delivered") } }
+      assert_equal [%w[a b c]] * 2, [started, sent]
     end
+  end
+
+  def running = @worker.jobs.select(&:last).map { |job, _step| job.file.name }
+
+  def devices(count) = (1..count).map { |number| LAPTOP.with(id: "d#{number}", tailscale_name: "d#{number}") }
+
+  def test_a_small_file_does_not_wait_for_another_device
+    start(download: ->(file) { file.name == "large" ? sleep : @path }) do
+      add("large")
+      same = add("same")
+      small = add("small", TV)
+      wait_until { small.texts.last.start_with?("✅ Delivered to TV") }
+      assert_equal "📥 For TV:\nsmall (3.0 GB)", small.texts.first
+      assert_equal "📥 For Laptop:\nsame (3.0 GB)\n\nWaiting for 1 other file", same.texts.last
+      assert_equal %w[large], running
+    end
+  end
+
+  def test_not_more_than_three_at_the_same_time
+    start(download: downloads(started = [])) do
+      statuses = devices(5).map { |device| add(device.id, device) }
+      wait_until { started.size == 3 }
+      assert_equal "📥 For Laptop:\nd4 (3.0 GB)\n\nWaiting for 1 other file", statuses[3].texts.last
+      assert_equal "📥 For Laptop:\nd5 (3.0 GB)\n\nWaiting for 2 other files", statuses[4].texts.last
+      sleep 0.1
+      assert_equal %w[d1 d2 d3], running
+      @release << 1
+      wait_until { started.size == 4 }
+      assert_includes running, "d4"
+      4.times { @release << 1 }
+      wait_until { @worker.jobs.empty? }
+    end
+  end
+
+  def test_two_senders_do_not_wait_for_each_other
+    start(download: downloads(started = [])) do
+      ask("a", 1, chat: 1)
+      ask("b", 2, chat: 1)
+      ask("c", 3, chat: 2)
+      wait_until { started.sort == %w[a c] }
+      assert_equal %w[a c], running
+    end
+  end
+
+  def test_the_device_lets_a_waiting_file_start
+    start(download: downloads(started = [])) do
+      ask("a", 1)
+      ask("b", 2)
+      ask("c", 3)
+      wait_until { started == %w[a] }
+      @worker.choose(@worker.asking(3), TV) # another device than "a", so nothing to wait for
+      wait_until { started == %w[a c] }
+      @worker.choose(@worker.asking(1), LAPTOP) # "b" was behind "a"
+      wait_until { started == %w[a c b] }
+    end
+  end
+
+  def test_one_device_gets_one_file_at_a_time
+    now = most = 0
+    lock = Mutex.new
+    send_file = lambda do |_path, _device|
+      lock.synchronize { most = [most, now += 1].max }
+      sleep 0.05
+      lock.synchronize { now -= 1 }
+    end
+    start(download: downloads(started = []), send_file: send_file) do
+      statuses = [ask("a", 1, chat: 1), ask("b", 2, chat: 2)]
+      wait_until { started.size == 2 }
+      [1, 2].each { |id| @worker.choose(@worker.asking(id), LAPTOP) }
+      2.times { @release << 1 }
+      wait_until { statuses.all? { |status| status.texts.last.start_with?("✅ Delivered") } }
+      assert_equal 1, most
+    end
+  end
+
+  def test_the_same_telegram_file_is_not_downloaded_twice_at_once
+    start(download: downloads(started = [])) do
+      add("a", LAPTOP)
+      add("a", TV)
+      wait_until { started.size == 1 }
+      sleep 0.1
+      assert_equal 1, started.size
+      @release << 1
+      wait_until { started.size == 2 }
+    end
+  end
+
+  def test_retry_belongs_to_the_chat
+    start(download: ->(_) { raise OkuriPetti::TelegramDownload::Error, "gone" }) do
+      add("a", chat: 1)
+      add("b", TV, chat: 2)
+      wait_until { @worker.jobs.empty? }
+      assert_nil @worker.retry_failed(FakeStatus.new(chat_id: 3))
+      assert_equal "a", @worker.retry_failed(FakeStatus.new(chat_id: 1)).file.name
+      assert_equal "b", @worker.retry_failed(FakeStatus.new(chat_id: 2)).file.name
+    end
+  end
+
+  def test_old_files_are_deleted_only_while_no_download_runs
+    half = File.join(@staging, ".ab12cd35") # of a running web download
+    download = lambda do |file|
+      next @path if file.name == "b"
+
+      FileUtils.mkdir_p(half)
+      @release.pop
+      @path
+    end
+    @release = Queue.new
+    start(download: download) do
+      add("a")
+      wait_until { File.exist?(half) }
+      b = add("b", TV)
+      wait_until { b.texts.last.start_with?("✅") && @worker.jobs.size == 1 }
+      assert File.exist?(half)
+      @release << 1
+      wait_until { !File.exist?(half) }
+    end
+  end
+
+  def test_running_downloads_keep_their_space
+    disk = OkuriPetti::Disk.new([])
+    disk.define_singleton_method(:free) { 1000 }
+    disk.reserve(600) do |space| # 660 with the margin
+      assert_equal 340, disk.available
+      assert_raises(OkuriPetti::Disk::NotEnoughSpace) { disk.reserve(500) { flunk } }
+      space.used = 500
+      disk.reserve(500) { assert_equal 290, disk.available }
+      disk.reserve(nil) { assert_equal 840, disk.available }
+    end
+    assert_equal 1000, disk.available
   end
 
   def test_cancel_without_a_device

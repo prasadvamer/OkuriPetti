@@ -5,7 +5,7 @@ module OkuriPetti
   class StatusMessage
     TRIES = 3
 
-    attr_reader :message_id
+    attr_reader :chat_id, :message_id
 
     def initialize(api:, chat_id:, settings:, logger:, reply_to: nil, message_id: nil, pause: 3)
       @api = api

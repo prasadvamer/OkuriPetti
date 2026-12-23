@@ -19,6 +19,10 @@ module OkuriPetti
     READ_TIMEOUT = 240
     STALL_LIMIT = 600
 
+    # A download on the server. request: the thread that asks for it.
+    # before: the parts that were there when it started. part: the name of its own one.
+    Claim = Struct.new(:request, :before, :part)
+
     # tries: how often we continue a refused download without getting a single new byte.
     def initialize(token:, api_url:, staging_dir:, logger:, interval: 3, read_timeout: READ_TIMEOUT,
                    stall_limit: STALL_LIMIT, tries: 5, pause: 10, server_dir: "/var/lib/telegram-bot-api")
@@ -32,20 +36,20 @@ module OkuriPetti
       @tries = tries
       @pause = pause
       @lock = Mutex.new
-      @abandoned = {} # key of the file => [the thread that asks for it, the names of its parts]
+      @claims = [] # the running ones, also the abandoned, in the order in which they started
+      @abandoned = {} # key of the file => its claim
     end
 
     # Returns the path of the staged file. Calls the block with the downloaded bytes.
     def call(file)
       failures = 0
       begin
-        before = parts
         moved_at = clock
         bytes = 0
-        request = (take_back(file) if failures.zero?) || ask(file.id)
-        until request.join(@interval)
-          now = downloaded(before)
-          if now > bytes
+        claim = (take_back(file) if failures.zero?) || ask(file.id)
+        until claim.request.join(@interval)
+          now = downloaded(claim)
+          if now.positive? && now != bytes # less than before when the claim had the wrong part
             bytes = now
             moved_at = clock
             yield bytes if block_given?
@@ -56,7 +60,7 @@ module OkuriPetti
       rescue Refused => e
         # Telegram can refuse a file in the middle of a download ("temporarily unavailable").
         # The server keeps the part that it has. Without any data the file itself is the problem.
-        bytes = [bytes, downloaded(before)].max
+        bytes = [bytes, downloaded(claim)].max
         raise if bytes.zero? && failures.zero?
 
         failures = bytes.positive? ? 1 : failures + 1
@@ -66,37 +70,38 @@ module OkuriPetti
         sleep(@pause)
         retry
       end
-      stage(request.value, file)
+      stage(claim.request.value, file)
     ensure
-      abandon(file, request, before) if request&.alive?
+      abandon(file, claim) if claim&.request&.alive?
     end
 
     private
 
     def ask(file_id)
+      before = parts
       thread = Thread.new do
         path = nil
         path = try_get_file(file_id) || sleep(@interval) && nil until path
         path
       end
       thread.report_on_exception = false
-      thread
+      Claim.new(thread, before).tap { |claim| @lock.synchronize { @claims << claim } }
     end
 
     # The server cannot stop a download. So we let it end, and then delete the file.
-    def abandon(file, request, before)
-      @lock.synchronize { @abandoned[file.key] = [request, (parts.to_a - before.to_a).map(&:first)] }
+    def abandon(file, claim)
+      @lock.synchronize { @abandoned[file.key] = claim }
       Thread.new do
-        path = request.value
-        mine = @lock.synchronize { @abandoned.delete(file.key) if @abandoned[file.key]&.first.equal?(request) }
+        path = claim.request.value
+        mine = @lock.synchronize { @abandoned.delete(file.key) if @abandoned[file.key].equal?(claim) }
         File.delete(path) if mine
       rescue StandardError # there is no file
-        @lock.synchronize { @abandoned.delete(file.key) if @abandoned[file.key]&.first.equal?(request) }
+        @lock.synchronize { @abandoned.delete(file.key) if @abandoned[file.key].equal?(claim) }
       end
     end
 
     # When the user sends the same file again, we go on with the download that still runs.
-    def take_back(file) = @lock.synchronize { @abandoned.delete(file.key) }&.first
+    def take_back(file) = @lock.synchronize { @abandoned.delete(file.key) }
 
     # Returns the path, or nil when we should ask again.
     def try_get_file(file_id)
@@ -118,11 +123,22 @@ module OkuriPetti
     end
 
     # The parts of a file arrive in any order, so its length says nothing. We count the
-    # blocks that are really on disk. Only one download runs at a time, and abandoned ones do not count.
-    # before: the parts of older downloads, which do not change any more.
-    def downloaded(before)
-      others = @lock.synchronize { @abandoned.values.flat_map(&:last) }
-      (parts.except(*others).to_a - before.to_a).map { |_name, (_time, bytes)| bytes }.max || 0
+    # blocks that are really on disk.
+    #
+    # The names say nothing about the file. So a new part belongs to the oldest download that has
+    # none yet. When two start at the same moment, that can be wrong. It ends as soon as the part
+    # of the smaller file is complete and goes away.
+    def downloaded(claim)
+      @lock.synchronize do
+        now = parts
+        @claims.select! { |other| other.request.alive? || other.equal?(claim) }
+        @claims.each do |other|
+          other.part = nil unless now.key?(other.part)
+          other.part ||= now.except(*@claims.filter_map(&:part))
+                            .reject { |name, state| other.before[name] == state }.max_by { |_name, (_time, bytes)| bytes }&.first
+        end
+        claim.part ? now[claim.part].last : 0
+      end
     end
 
     # { name => [time of the last change, bytes] }

@@ -95,9 +95,10 @@ module OkuriPetti
 
     def fill(file, link, &progress)
       failures = 0
+      state = {} # version: of the file on the server
       begin
         before = file.pos
-        receive(file, link, &progress)
+        receive(file, link, state, &progress)
       rescue Interrupted, *LOST => e
         raise Error, Formats.error(:disk_full) if e.is_a?(Errno::ENOSPC)
 
@@ -114,16 +115,16 @@ module OkuriPetti
     end
 
     # Gets the rest of the file, from the position where it ends now.
-    def receive(file, link)
+    def receive(file, link, state)
       headers = {}
       if file.pos.positive?
         headers["Range"] = "bytes=#{file.pos}-"
-        headers["If-Range"] = @version if @version # a changed file starts again
+        headers["If-Range"] = state[:version] if state[:version] # a changed file starts again
       else
-        @version = nil
+        state[:version] = nil
       end
       connect(parse(link.url), Net::HTTP::Get, headers) do |response|
-        accept(response, file)
+        accept(response, file, state)
         shown_at = 0
         response.read_body do |part|
           file.write(part)
@@ -139,7 +140,7 @@ module OkuriPetti
       raise Error, Formats.error(:wrong_size, done: file.pos, total: link.size) if link.size && file.pos > link.size
     end
 
-    def accept(response, file)
+    def accept(response, file, state)
       case response
       when Net::HTTPPartialContent
         start = response["content-range"].to_s[/bytes (\d+)-/, 1].to_i
@@ -154,7 +155,7 @@ module OkuriPetti
       end
       # A weak ETag ("W/...") may not be used to continue a file.
       etag = response["etag"]
-      @version = etag && !etag.start_with?("W/") ? etag : response["last-modified"]
+      state[:version] = etag && !etag.start_with?("W/") ? etag : response["last-modified"]
     end
 
     def file_name(response, address)

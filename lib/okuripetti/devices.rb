@@ -12,6 +12,9 @@ module OkuriPetti
 
       # Two owners can use the same label, so the name of a device has both.
       def title = Formats.text("device_name", owner: owner, label: label)
+
+      # The same for every entry of the same device.
+      def address = tailscale_name.downcase
     end
     ID = /\A[a-zA-Z0-9_-]{1,30}\z/ # goes into the button data, where Telegram allows 64 bytes
 

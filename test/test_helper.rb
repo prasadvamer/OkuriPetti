@@ -27,9 +27,10 @@ def visible(text) = text.delete("\u200B")
 
 # Stands in for StatusMessage.
 class FakeStatus
-  attr_reader :texts, :keep, :buttons, :message_id
+  attr_reader :texts, :keep, :buttons, :message_id, :chat_id
 
-  def initialize(message_id = nil)
+  def initialize(message_id = nil, chat_id: 1)
+    @chat_id = chat_id
     @texts = []
     @message_id = message_id
   end
