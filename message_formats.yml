@@ -303,6 +303,8 @@ retry:
 # ---------------------------------------------------------------- Buttons
 
 buttons:
+  # When: the bot asks for the device. The heading above the devices of one owner.
+  owner: "{owner}"
   # When: the bot asks for the device.
   cancel: "🛑 Cancel"
   # When: /files lists the files.
@@ -314,6 +316,8 @@ buttons:
   no_cancel: "🟢 No, keep it"
   # When: you tap a number in /files.
   delete: "🗑 Delete this file"
+  # When: you tap a number in /files. Shows the list again.
+  back: "⬅️ Back"
 
 # When: you tap a button. Telegram shows it for a moment at the top of the chat.
 taps:

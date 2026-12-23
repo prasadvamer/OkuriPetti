@@ -2,6 +2,7 @@ require_relative "devices"
 require_relative "disk"
 require_relative "formats"
 require_relative "incoming_file"
+require_relative "keyboard"
 require_relative "link"
 require_relative "status_message"
 require_relative "storage"
@@ -18,7 +19,7 @@ module OkuriPetti
     INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
     CANCEL = "cancel".freeze
     DEVICE = "to:".freeze
-    MENU = /\A(file|send|drop|ask|stop|close)\b/
+    MENU = /\A(file|send|drop|back|ask|stop|close|#{Keyboard::OWNER})\b/
 
     # web: checks a link before it gets into the queue.
     # background: runs a block in another thread. The tests run it at once.
@@ -93,14 +94,19 @@ module OkuriPetti
     end
 
     def files(message)
+      show_files(own_status(message))
+      forget(message)
+    end
+
+    # In a new message, or in place of the choice for one file.
+    def show_files(status)
       files = @storage.all
-      return reply(message, Formats.text("files.empty")) if files.empty?
+      return show_empty(status, Formats.text("files.empty")) if files.empty?
 
       list = numbered(files, per_row: 5, head: Formats.text("files.head"), tail: Formats.text("files.tail")) do |file, number|
         [Formats.text("files.file", number: number, title: Disk.title(file), left: time_left(file), devices: sent_to(file)), "file:#{file.folder}"]
       end
-      menu(own_status(message), *list)
-      forget(message)
+      menu(status, *list)
     end
 
     # A line for each device that has the file, or nil when there is none.
@@ -130,9 +136,14 @@ module OkuriPetti
         menu(status, *list)
         Thread.new { keep_current(status) }
       else
-        @menu_lock.synchronize { @menus.delete(status.message_id) }
-        status.finish([Formats.text("status.empty"), storage_line].compact.join("\n\n"), keep: :result)
+        show_empty(status, [Formats.text("status.empty"), storage_line].compact.join("\n\n"))
       end
+    end
+
+    # In place of a list that has nothing to show.
+    def show_empty(status, text)
+      @menu_lock.synchronize { @menus.delete(status.message_id) }
+      status.finish(text, keep: :result)
     end
 
     # Returns the text and the buttons, or nil when the queue is empty.
@@ -233,7 +244,12 @@ module OkuriPetti
       when "drop"
         @storage.delete(id)
         tapped(query, :deleted)
-        close(status)
+        show_files(status)
+      when "back"
+        answer(query)
+        show_files(status)
+      when Keyboard::OWNER
+        answer(query) # nothing else, it is only a heading
       when "ask"
         job, = @worker.jobs.find { |found, _step| found.id == id }
         job ? answer(query) : tapped(query, :ended)
@@ -248,8 +264,12 @@ module OkuriPetti
     end
 
     def choose(query, status, file)
-      buttons = device_buttons("send:#{file.folder}:") << [{ text: Formats.text("buttons.delete"), callback_data: "drop:#{file.folder}" }]
-      menu(status, Formats.text("kept_file", title: Disk.title(file), question: Formats.text("question")), buttons)
+      @answered.delete(tap_key(query)) # the same message can send one file after the other
+      buttons = Keyboard.devices(@devices.all, "send:#{file.folder}:") <<
+                [{ text: Formats.text("buttons.back"), callback_data: "back" },
+                 { text: Formats.text("buttons.delete"), callback_data: "drop:#{file.folder}" }]
+      text = Formats.text("kept_file", title: Disk.title(file), question: Formats.text("question"))
+      menu(status, Keyboard.widen(text, buttons), buttons)
       answer(query)
     end
 
@@ -257,22 +277,19 @@ module OkuriPetti
       device = @devices.find(device_id) or return tapped(query, :old_button)
       return answer(query) unless first_tap?(query)
 
-      @menus.delete(status.message_id) # it shows the job from now on
       answer(query)
-      @worker.add(file, device, status, path: file.path)
+      @worker.add(file, device, own_status(query.message), path: file.path) # in a message of its own
+      show_files(status)
     end
 
     # A quick second tap can arrive before the buttons are gone.
     def first_tap?(query)
-      key = [query.message.chat.id, query.message.message_id]
-      return false if @answered[key]
+      return false if @answered[tap_key(query)]
 
-      @answered[key] = true
+      @answered[tap_key(query)] = true
     end
 
-    def device_buttons(prefix)
-      @devices.all.map { |device| [{ text: device.title, callback_data: prefix + device.id }] }
-    end
+    def tap_key(query) = [query.message.chat.id, query.message.message_id]
 
     def source(message) = IncomingFile.from_message(message) || Link.from_message(message)
 
@@ -280,7 +297,7 @@ module OkuriPetti
     # The question is a reply to the file. So the button brings the file back with it,
     # and it still works after a restart of the bot.
     def ask(status, file)
-      buttons = device_buttons(DEVICE) << [{ text: Formats.text("buttons.cancel"), callback_data: CANCEL }]
+      buttons = Keyboard.devices(@devices.all, DEVICE) << [{ text: Formats.text("buttons.cancel"), callback_data: CANCEL }]
       @worker.add(file, nil, status, buttons: buttons)
     end
 
@@ -304,7 +321,7 @@ module OkuriPetti
                         settings: @settings, logger: @logger)
     end
 
-    # For the answer to a command, whose message is deleted at once.
+    # A new message that is not a reply: the message of a command is deleted at once.
     def own_status(message)
       StatusMessage.new(api: @api, chat_id: message.chat.id, settings: @settings, logger: @logger)
     end

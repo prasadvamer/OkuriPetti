@@ -2,6 +2,7 @@ require "securerandom"
 require_relative "disk"
 require_relative "formats"
 require_relative "incoming_file"
+require_relative "keyboard"
 require_relative "link"
 require_relative "progress"
 require_relative "storage"
@@ -275,7 +276,9 @@ module OkuriPetti
     # Asks for the device as long as there is none.
     def write(job, key, **values)
       asks = job.device.nil?
-      job.status.show(Formats.text(key, **values, question: (Formats.text("question") if asks)), buttons: (job.buttons if asks))
+      buttons = job.buttons if asks
+      text = Formats.text(key, **values, question: (Formats.text("question") if asks))
+      job.status.show(Keyboard.widen(text, buttons), buttons: buttons)
     end
 
     def check(job)

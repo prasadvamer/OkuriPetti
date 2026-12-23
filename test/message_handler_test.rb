@@ -179,7 +179,8 @@ class MessageHandlerTest < Minitest::Test
     expected = "• Anu\n  Laptop: online\n  Phone: offline\n\n• Binu\n  TV: offline\n\n• Old: offline\n\n• Older: offline"
     assert_equal expected, texts.last.gsub(OkuriPetti::MessageHandler::INDENT, "  ")
     send_document(1)
-    assert_equal ["Anu's Laptop", "Anu's Phone", "Binu's TV", "Old"], @api.calls.last[1][:reply_markup][:inline_keyboard].flatten.map { |button| button[:text] }.first(4)
+    assert_equal [%w[Old], %w[Older], %w[Anu], %w[Laptop Phone], %w[Binu], %w[TV]],
+                 @api.calls.last[1][:reply_markup][:inline_keyboard].map { |row| row.map { |button| button[:text] } }.first(6)
   end
 
   def test_menu
@@ -232,10 +233,22 @@ class MessageHandlerTest < Minitest::Test
     assert_equal [7], deleted
     refute @api.calls.first[1].key?(:reply_parameters)
     tap("file:ab12cd34", file: false)
-    assert_equal "📗 Kept file:\na.zip (1 B)\n\nWhere should it go?", texts.last
-    assert_equal %w[send:ab12cd34:laptop send:ab12cd34:tv drop:ab12cd34], buttons.map(&:last)
+    assert_equal "📗 Kept file:\na.zip (1 B)\n#{OkuriPetti::Keyboard::WIDE}\nWhere should it go?", texts.last
+    assert_equal %w[send:ab12cd34:laptop send:ab12cd34:tv back drop:ab12cd34], buttons.map(&:last)
+    tap("back", file: false)
+    assert_equal list, texts.last.gsub(OkuriPetti::MessageHandler::INDENT, "  ")
+    assert_empty @jobs
+    tap("file:ab12cd34", file: false)
     2.times { tap("send:ab12cd34:tv", file: false) }
     assert_equal [["a.zip", "tv", path]], @jobs
+    assert_nil @worker.status.message_id # the job gets a message of its own
+
+    # The list is back, and can send again.
+    assert_equal list, texts.last.gsub(OkuriPetti::MessageHandler::INDENT, "  ")
+    assert_equal [["1️⃣", "file:ab12cd34"]], buttons
+    tap("file:ab12cd34", file: false)
+    tap("send:ab12cd34:laptop", file: false)
+    assert_equal [["a.zip", "tv", path], ["a.zip", "laptop", path]], @jobs
   end
 
   def test_a_long_name_can_break_next_to_its_number
@@ -272,25 +285,30 @@ class MessageHandlerTest < Minitest::Test
 
   def test_delete_a_kept_file
     keep("ab12cd34", "a.zip")
+    keep("ab12cd35", "b.zip")
     tap("drop:../../x", file: false)
-    assert_equal 1, @storage.all.size
+    assert_equal 2, @storage.all.size
+    tap("drop:ab12cd35", file: false)
+    assert_equal [["1️⃣", "file:ab12cd34"]], buttons # the list is back
     tap("drop:ab12cd34", file: false)
     assert_empty @storage.all
+    assert_equal "No 📁 File is kept now.", texts.last
     tap("file:ab12cd34", file: false)
     assert_equal "This file is not kept any more", texts.last
     command("/files")
     assert_equal "No 📁 File is kept now.", texts.last
   end
 
-  def test_a_list_goes_away_but_not_after_a_choice
+  def test_a_list_goes_away_also_after_a_choice
     keep("ab12cd34", "a.zip")
     @keep = 0.1
     command("/files")
     wait_until { deleted.include?(50) }
     tap("file:ab12cd34", file: false)
     tap("send:ab12cd34:tv", file: false)
+    wait_until { deleted.count(50) == 2 }
     sleep 0.3
-    assert_equal 1, deleted.count(50)
+    assert_equal 2, deleted.count(50)
   end
 
   Job = Struct.new(:id, :file, :device)
@@ -389,6 +407,12 @@ class MessageHandlerTest < Minitest::Test
     tap("to:tv", file: false)
     assert_empty @jobs
     assert_equal ["This button is old. Send the file or link again."] * 2, @api.calls.map { |_name, options| options[:text] }
+  end
+
+  def test_the_name_of_an_owner_does_nothing
+    tap("owner", file: false)
+    assert_equal [[:answer_callback_query, { callback_query_id: "q", text: nil }]], @api.calls
+    assert_empty @jobs
   end
 
   def test_strangers_get_no_answer
