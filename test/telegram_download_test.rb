@@ -169,6 +169,97 @@ class TelegramDownloadTest < Minitest::Test
     assert_equal 10, source.missing # but the server can still write it
   end
 
+  def part(name, bytes, minutes: 0)
+    path = File.join(@temp, name)
+    File.write(path, "a" * bytes)
+    FileUtils.touch(path, mtime: Time.now - minutes * 60)
+    path
+  end
+
+  def listed(source) = source.unfinished.map { |file| [File.basename(file.path), file.name] }
+
+  # A test cannot set the time of the last change of the inode, so idle is short here.
+  def test_unfinished_downloads
+    part("8", 50_000)
+    part("9", 90_000)
+    documents = File.join(@dir, TOKEN, "documents")
+    FileUtils.mkdir_p(documents)
+    File.write(File.join(documents, "file_1.mkv"), "a" * 10_000) # complete, but nobody asked for it any more
+    File.write(File.join(@dir, TOKEN, "td.binlog"), "a")
+    assert_empty download.unfinished # they have just changed
+    sleep 0.3
+    source = download(idle: 0.2)
+    assert_equal [["9", nil], ["8", nil], ["file_1.mkv", nil]], listed(source)
+    assert_operator source.unfinished.first.bytes, :>=, 90_000
+    list = source.unfinished
+    File.write(File.join(@temp, "8"), "more") # changed since the list
+    File.delete(File.join(@temp, "9"))
+    deleted, kept = source.delete_unfinished(list)
+    assert_equal [%w[file_1.mkv], %w[8]], [deleted, kept].map { |files| files.map { |file| File.basename(file.path) } }
+    assert_equal ["8", "td.binlog"], Dir.glob("**/*", base: File.join(@dir, TOKEN)).map { |path| File.basename(path) }.sort - %w[documents temp]
+  end
+
+  def test_a_running_download_is_never_unfinished
+    part("6", 50_000)
+    answer_when_released # its part is "7"
+    source = download(idle: 0.2)
+    list = nil
+    sleep 0.3
+    list = source.unfinished
+    cancelled(source, file(200_000))
+    sleep 0.3
+    assert_equal ["6"], listed(source).map(&:first) # "7" does not change, but the server still has it
+    seven = OkuriPetti::TelegramDownload::Unfinished.new(path: File.join(@temp, "7"), name: nil, bytes: 1, time: Time.now)
+    assert_equal [list, [seven]], source.delete_unfinished([*list, seven])
+    assert_path_exists File.join(@temp, "7")
+    @release << true
+    wait_until { @made }
+  end
+
+  # The server could go on with an old part.
+  def test_nothing_is_unfinished_while_a_download_has_no_part
+    part("6", 50_000)
+    go_on = Queue.new
+    @answer = ->(_) { go_on.pop && REFUSED }
+    source = download(idle: 0.1)
+    sleep 0.2
+    thread = Thread.new { source.call(file(10)) }
+    thread.report_on_exception = false
+    wait_until { @calls == 1 }
+    list = source.unfinished
+    assert_empty list
+    go_on << 1
+    assert_raises(OkuriPetti::TelegramDownload::Error) { thread.join }
+    wait_until { listed(source) == [["6", nil]] }
+  end
+
+  def test_the_name_is_known_after_a_restart
+    answer_when_released
+    cancelled(download, file(200_000))
+    sleep 0.3
+    assert_equal [["7", "movie.mkv"]], listed(download(idle: 0.2)) # a new bot, which knows no downloads
+    @release << true
+    wait_until { @made }
+    File.write(File.join(@dir, "staging", ".unfinished.json"), "broken")
+    assert_equal [["7", nil]], listed(download(idle: 0))
+  end
+
+  # The server uses the name of a deleted part again, for a download that is not certain.
+  def test_no_name_rather_than_a_wrong_one
+    names = File.join(@dir, "staging", ".unfinished.json")
+    FileUtils.mkdir_p(File.dirname(names))
+    File.write(names, JSON.generate("7" => "old.mkv", "5" => "gone.mkv"))
+    go_on = Queue.new
+    @answer = ->(_) { go_on.pop && REFUSED }
+    source = download(interval: 0.3)
+    threads = %w[1 2].map { |id| Thread.new { source.call(file(10).with(id: id, key: id)) }.tap { |thread| thread.report_on_exception = false } }
+    wait_until { @calls == 2 }
+    part("7", 50_000)
+    wait_until { JSON.parse(File.read(names)) == {} }
+    threads.each(&:kill)
+    2.times { go_on << 1 }
+  end
+
   # Two downloads whose parts are both in the temp folder.
   def test_two_downloads_show_their_own_progress
     go_on = { "1" => Queue.new, "2" => Queue.new }

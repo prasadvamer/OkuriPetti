@@ -16,12 +16,12 @@ module OkuriPetti
     UPDATES = %w[message callback_query].freeze
     COMMANDS = %w[files status devices retry].freeze # for /start and for the menu
     LIST_LIMIT = 15
-    BACKGROUND_LIMIT = 5
+    BLOCK_LIMIT = 5 # in the blocks below the lists
     TEXT_LIMIT = 4096 # of Telegram. With long names, less than LIST_LIMIT can fit.
     INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
     CANCEL = "cancel".freeze
     DEVICE = "to:".freeze
-    MENU = /\A(file|send|drop|back|ask|stop|close|#{Keyboard::OWNER})\b/
+    MENU = /\A(file|send|drop|clean|wipe|back|ask|stop|close|#{Keyboard::OWNER})\b/
 
     # web: checks a link before it gets into the queue.
     # background: runs a block in another thread. The tests run it at once.
@@ -42,6 +42,7 @@ module OkuriPetti
       @logger = logger
       @answered = {} # questions that already got their tap
       @menus = {} # open lists with buttons, by the id of their message
+      @cleaning = {} # the unfinished downloads that a question is about, by the id of its message
       @queues = {} # chat => the id of its message with the queue
       @menu_lock = Mutex.new # so that an update of the queue cannot replace what came after a tap
     end
@@ -141,12 +142,73 @@ module OkuriPetti
     # In a new message, or in place of the choice for one file.
     def show_files(status)
       files = @storage.all
-      return show_empty(status, Formats.text("files.empty")) if files.empty?
+      unfinished = @worker.unfinished
+      return show_empty(status, Formats.text("files.empty")) if files.empty? && unfinished.empty?
 
-      list = numbered(files, per_row: 5, head: Formats.text("files.head"), tail: Formats.text("files.tail")) do |file, number|
+      block = unfinished_block(unfinished)
+      clean = [[{ text: Formats.text("buttons.clean", size: total(unfinished)), callback_data: "clean" }]] if block
+      return menu(status, "#{Formats.text("files.empty")}\n\n#{block}", clean) if files.empty?
+
+      text, buttons = numbered(files, per_row: 5, head: Formats.text("files.head"),
+                                      tail: [block, Formats.text("files.tail")].compact.join("\n\n")) do |file, number|
         [Formats.text("files.file", number: number, title: Disk.title(file), left: time_left(file), devices: sent_to(file)), "file:#{file.folder}"]
       end
-      menu(status, *list)
+      menu(status, text, [*buttons, *clean])
+    end
+
+    # They can only be deleted, all together. Returns nil when there are none.
+    def unfinished_block(files)
+      return if files.empty?
+
+      lines = files.first(BLOCK_LIMIT).map do |file|
+        Formats.text("unfinished.file", file: file.name && Disk.name(file), size: Disk.human(file.bytes), ago: ago(file.time))
+      end
+      lines << Formats.text("more", count: files.size - BLOCK_LIMIT) if files.size > BLOCK_LIMIT
+      "#{Formats.text("unfinished.head")}\n#{lines.join("\n\n")}"
+    end
+
+    def total(files) = Disk.human(files.sum(&:bytes))
+
+    def ago(time)
+      minutes = ((Time.now - time) / 60).floor
+      return Formats.text("unfinished.minutes", minutes: minutes) if minutes < 60
+
+      hours = minutes / 60
+      hours < 48 ? Formats.text("unfinished.hours", hours: hours) : Formats.text("unfinished.days", days: hours / 24)
+    end
+
+    # Asks before it deletes the unfinished downloads.
+    def confirm_clean(query, status)
+      files = @worker.unfinished
+      if files.empty?
+        tapped(query, :nothing_left)
+        return show_files(status)
+      end
+
+      answer(query)
+      @cleaning[tap_key(query)] = files
+      menu(status, Formats.text("unfinished.confirm", count: files.size, s: ("s" if files.size > 1).to_s, size: total(files)),
+           [[{ text: Formats.text("buttons.yes_clean"), callback_data: "wipe" }],
+            [{ text: Formats.text("buttons.back"), callback_data: "back" }]])
+    end
+
+    # Only what the question was about. After a restart of the bot it asks again.
+    def clean(query, status)
+      files = @cleaning.delete(tap_key(query)) or return confirm_clean(query, status)
+
+      deleted, kept = @worker.delete_unfinished(files)
+      @logger.info("Deleted #{deleted.size} unfinished downloads, kept #{kept.size}")
+      if deleted.empty? && kept.empty?
+        tapped(query, :nothing_left)
+        return show_files(status)
+      end
+
+      answer(query)
+      own_status(query.message).finish(
+        Formats.text("unfinished.deleted", count: deleted.size, s: ("s" if deleted.size != 1).to_s, size: total(deleted),
+                                           kept: (kept.size if kept.any?)), keep: :result
+      )
+      show_files(status)
     end
 
     # A line for each device that has the file, or nil when there is none.
@@ -243,8 +305,8 @@ module OkuriPetti
       files = @worker.background
       return if files.empty?
 
-      more = Formats.text("more", count: files.size - BACKGROUND_LIMIT) if files.size > BACKGROUND_LIMIT
-      [Formats.text("status.background"), *files.first(BACKGROUND_LIMIT).map { |file| Disk.title(file) }, more].compact.join("\n")
+      more = Formats.text("more", count: files.size - BLOCK_LIMIT) if files.size > BLOCK_LIMIT
+      [Formats.text("status.background"), *files.first(BLOCK_LIMIT).map { |file| Disk.title(file) }, more].compact.join("\n")
     end
 
     def storage_line
@@ -347,7 +409,10 @@ module OkuriPetti
         @storage.delete(id)
         tapped(query, :deleted)
         show_files(status)
+      when "clean" then confirm_clean(query, status)
+      when "wipe" then clean(query, status)
       when "back"
+        @cleaning.delete(tap_key(query))
         answer(query)
         show_files(status)
       when Keyboard::OWNER

@@ -105,6 +105,10 @@ module OkuriPetti
     # The files that were cancelled and that the Telegram server still downloads.
     def background = @download.cancelled
 
+    # What the Telegram server has left of downloads that nobody waits for, see TelegramDownload.
+    def unfinished = @download.unfinished
+    def delete_unfinished(list) = @download.delete_unfinished(list)
+
     # Returns the job that asks for its device in this message, or nil.
     def asking(message_id)
       @lock.synchronize do

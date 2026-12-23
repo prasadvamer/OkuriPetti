@@ -257,6 +257,42 @@ files:
   # When: no file is kept.
   empty: "No 📁 File is kept now."
 
+# When: /files, and the Telegram server has parts of downloads that nobody waits for. They are a block
+# below the files. The bot does not know the name of every one.
+#
+# 🧩 Unfinished downloads:
+# movie.mkv
+# 3.4 GB · stopped 1 h ago
+#
+# 561 MB · stopped 20 min ago
+unfinished:
+  head: "🧩 Unfinished downloads:"
+  # {ago} is "minutes", "hours" or "days" from below.
+  file: |
+    [{file}
+    ]{size} · stopped {ago} ago
+  minutes: "{minutes} min"
+  hours: "{hours} h"
+  days: "{days} days"
+  # When: you tap the button for them.
+  #
+  # 🗑 Delete 4 unfinished downloads?
+  # 7.1 GB
+  confirm: |
+    🗑 Delete {count} unfinished download{s}?
+    {size}
+  # When: they are deleted. {kept} is how many a download uses again. It can be missing.
+  #
+  # 🗑 Deleted 3 unfinished downloads
+  # 6.6 GB
+  #
+  # In use again, not deleted: 1
+  deleted: |
+    🗑 Deleted {count} unfinished download{s}
+    {size}[
+
+    In use again, not deleted: {kept}]
+
 # When: you tap a number in /files.
 #
 # 📗 Kept file:
@@ -353,6 +389,9 @@ buttons:
   no_cancel: "🟢 No, keep it"
   # When: you tap a number in /files.
   delete: "🗑 Delete this file"
+  # When: /files shows unfinished downloads. One button for all.
+  clean: "🗑 Delete unfinished ({size})"
+  yes_clean: "🗑 Delete"
   # When: you tap a number in /files. Shows the list again.
   back: "⬅️ Back"
 
@@ -368,6 +407,8 @@ taps:
   not_allowed: "Only the sender or the owner of the device can cancel this."
   # When: you deleted a kept file.
   deleted: "Deleted"
+  # When: the unfinished downloads are gone already, or in use again.
+  nothing_left: "There is nothing to delete any more."
 
 # ---------------------------------------------------------------- Errors
 

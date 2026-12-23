@@ -52,12 +52,12 @@ All texts, icons and buttons of the bot are in `message_formats.yml`, with a sam
 
 | Command | What it does |
 | --- | --- |
-| `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. Then the list comes back. |
+| `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. Then the list comes back. Unfinished downloads from Telegram are below the list, with one button that deletes them all. |
 | `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current until nothing is left. A chat has only one such message, so the older one goes away. Those that you may cancel have a cancel button, which asks before it stops anything and then shows the list again. A file that was already downloaded completely stays in `/files`. |
 | `/devices` | Shows the connected devices and their status. |
 | `/retry` | Tries your last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
 
-The Telegram server cannot stop a download. After a cancel it goes on in the background and uses the connection, and then the bot deletes the file. Until then `/status` shows it below the queue, and the check of the free space counts what is still to come. After a restart the bot does not know these downloads any more. A download from a link stops at once.
+The Telegram server cannot stop a download. After a cancel it goes on in the background and uses the connection, and then the bot deletes the file. Until then `/status` shows it below the queue, and the check of the free space counts what is still to come. After a restart the bot does not know these downloads any more. What is left of them is in `/files` as an unfinished download as soon as it has not changed for ten minutes and no running download can be using it. The server does not tell which files it uses. So when only the bot was restarted, the space can come back later than the delete. A download from a link stops at once.
 
 ### Links
 

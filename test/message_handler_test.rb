@@ -41,6 +41,11 @@ class MessageHandlerTest < Minitest::Test
     worker.define_singleton_method(:status) { @status }
     worker.define_singleton_method(:jobs) { @list || [] }
     worker.define_singleton_method(:list=) { |list| @list = list }
+    worker.define_singleton_method(:unfinished) { @unfinished || [] }
+    worker.define_singleton_method(:unfinished=) { |files| @unfinished = files }
+    worker.define_singleton_method(:delete_unfinished) do |list|
+      list.partition { |file| unfinished.include?(file) }.tap { |deleted, _kept| @unfinished = unfinished - deleted }
+    end
     worker.define_singleton_method(:background) { @background || [] }
     worker.define_singleton_method(:background=) { |files| @background = files }
     worker.define_singleton_method(:cancel) do |id, by:|
@@ -356,6 +361,51 @@ class MessageHandlerTest < Minitest::Test
     tap("file:ab12cd34", file: false)
     assert_equal "This file is not kept any more", texts.last
     command("/files")
+    assert_equal "No 📁 File is kept now.", texts.last
+  end
+
+  def unfinished(name, gigabytes, minutes)
+    OkuriPetti::TelegramDownload::Unfinished.new(path: "/t/#{gigabytes}", name: name, bytes: gigabytes * 10**9, time: Time.now - minutes * 60)
+  end
+
+  BLOCK = "🧩 Unfinished downloads:\nmovie.mkv\n3.0 GB · stopped 1 h ago\n\n2.0 GB · stopped 20 min ago\n\n1.0 GB · stopped 3 days ago".freeze
+
+  def test_unfinished_downloads_below_the_files
+    keep("ab12cd34", "a.zip")
+    @worker.unfinished = [unfinished("movie.mkv", 3, 100), unfinished(nil, 2, 20), unfinished(nil, 1, 3 * 24 * 60)]
+    command("/files")
+    assert_equal "📗 Downloaded files\n\n1️⃣ a.zip (1 B) · 24h left\n\n#{BLOCK}\n\nSelect a file with the numbers below.", texts.last
+    assert_equal [["1️⃣", "file:ab12cd34"], ["🗑 Delete unfinished (6.0 GB)", "clean"]], buttons
+  end
+
+  def test_delete_the_unfinished_downloads
+    list = [unfinished("movie.mkv", 3, 100), unfinished(nil, 2, 20), unfinished(nil, 1, 3 * 24 * 60)]
+    @worker.unfinished = list
+    command("/files")
+    assert_equal "No 📁 File is kept now.\n\n#{BLOCK}", texts.last
+    assert_equal ["clean"], buttons.map(&:last)
+    tap("clean", file: false)
+    assert_equal "🗑 Delete 3 unfinished downloads?\n6.0 GB", texts.last
+    assert_equal [["🗑 Delete", "wipe"], ["⬅️ Back", "back"]], buttons
+    tap("back", file: false)
+    assert_equal "No 📁 File is kept now.\n\n#{BLOCK}", texts.last
+    assert_equal list, @worker.unfinished
+    tap("clean", file: false)
+    @worker.unfinished = [*list.first(2), unfinished(nil, 5, 30)] # one is in use again, and one is not in the question
+    tap("wipe", file: false)
+    assert_equal "🗑 Deleted 2 unfinished downloads\n5.0 GB\n\nIn use again, not deleted: 1", texts[-2]
+    assert_equal "No 📁 File is kept now.\n\n🧩 Unfinished downloads:\n5.0 GB · stopped 30 min ago", texts.last
+  end
+
+  def test_delete_unfinished_downloads_late
+    @worker.unfinished = [unfinished(nil, 2, 20)]
+    tap("wipe", file: false) # the bot was restarted after the question
+    assert_equal "🗑 Delete 1 unfinished download?\n2.0 GB", texts.last
+    assert_equal 1, @worker.unfinished.size
+    tap("wipe", file: false)
+    assert_equal "No 📁 File is kept now.", texts.last
+    2.times { |i| tap(%w[wipe clean][i], file: false) }
+    assert_equal 2, texts.count("There is nothing to delete any more.")
     assert_equal "No 📁 File is kept now.", texts.last
   end
 
