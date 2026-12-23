@@ -34,7 +34,7 @@ class WorkerTest < Minitest::Test
     @worker = worker(**options)
     job = OkuriPetti::Worker::Job.new(file: file, device: LAPTOP, status: status, path: path)
     steps = []
-    job.define_singleton_method(:step=) { |text| steps << visible(super(text)) }
+    job.define_singleton_method(:step=) { |text| steps << visible(super(text).call) }
     @worker.run(job)
     assert_equal 1, status.texts.size # only the end
     steps + status.texts
@@ -59,12 +59,33 @@ class WorkerTest < Minitest::Test
     end
   end
 
+  def test_the_time_left_goes_on_in_the_queue
+    now = 0.0
+    OkuriPetti::Progress.define_singleton_method(:new) { |size| super(size, clock: -> { now }) }
+    part = lambda do |_path, _device, &progress|
+      [0, 30, 60].each { |percent| progress.call(percent); now += 15 if percent < 60 }
+      sleep
+    end
+    start(send_file: part) do
+      @worker.add(FILE, LAPTOP, FakeStatus.new, path: @path)
+      line = "📤 Sending to Laptop 60.00%:\n1.8 GB / 3.0 GB · 60 MB/s"
+      wait_until { @worker.jobs[0]&.at(1).to_s.include?("60.00%") }
+      assert_equal "#{line} · 20s left\na.mkv", visible(@worker.jobs[0][1])
+      now += 10
+      assert_equal "#{line} · 10s left\na.mkv", visible(@worker.jobs[0][1])
+      now += 1 # nothing moves
+      assert_equal "#{line}\na.mkv", visible(@worker.jobs[0][1])
+    end
+  ensure
+    OkuriPetti::Progress.singleton_class.send(:remove_method, :new)
+  end
+
   def test_long_names_can_break_in_every_message
     shown = []
     status = FakeStatus.new
     status.define_singleton_method(:show) { |text, **| shown << text }
     job = OkuriPetti::Worker::Job.new(file: FILE.with(name: "a_b.mkv"), device: LAPTOP, status: status)
-    job.define_singleton_method(:step=) { |text| shown << super(text) }
+    job.define_singleton_method(:step=) { |text| shown << super(text).call }
     worker(download: ->(_file, &progress) { progress.call(1); @path }, send_file: ->(_path, _device, &progress) { progress.call(1) }).run(job)
     assert_equal 6, shown.size
     shown.each { |text| assert_includes text, "\na_\u200Bb.\u200Bmkv" }

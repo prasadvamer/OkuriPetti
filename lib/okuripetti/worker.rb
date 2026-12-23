@@ -25,7 +25,7 @@ module OkuriPetti
     # device: nil until the user chooses one.
     # path: where the file is, when it was downloaded before.
     # buttons: of the question for the device.
-    # step: the text of what the job does now, for the queue.
+    # step: returns the text of what the job does now, for the queue.
     # delivery: :waits when the file is here but the device still gets another one, :sends, or nil.
     # talk: held while the question is shown or removed. answered: it is removed, for good.
     # thread: runs the job. These and cancelled are only for a running job.
@@ -97,7 +97,7 @@ module OkuriPetti
     def jobs
       @lock.synchronize do
         running = lanes.flat_map(&:running)
-        running.reject(&:cancelled).map { |job| [job, job.step, (sent_before(job, running) if job.delivery == :waits)] } +
+        running.reject(&:cancelled).map { |job| [job, job.step.call, (sent_before(job, running) if job.delivery == :waits)] } +
           lanes.flat_map { |lane| lane.waiting.map { |job| [job, nil, lane.reason(job)] } }
       end
     end
@@ -238,7 +238,7 @@ module OkuriPetti
           lane.ready.first([LIMIT - lane.running.size, 0].max).each do |job|
             lane.waiting.delete_if { |waiting| waiting.equal?(job) }
             lane.running << job
-            job.step = Formats.text("steps.checking", title: Disk.title(job.file), question: nil)
+            job.step = step("steps.checking", title: Disk.title(job.file))
             # The thread inherits this. So a cancel can only arrive where the job allows it.
             job.thread = Thread.handle_interrupt(Cancelled => :never) { Thread.new { turn(job, lane) } }
           end
@@ -294,11 +294,14 @@ module OkuriPetti
     # Only here can a cancel stop the job.
     def stoppable(&) = Thread.handle_interrupt(Cancelled => :immediate, &)
 
-    # key: of the format.
-    def show(job, key, **values)
-      job.step = Formats.text(key, **values, question: nil)
-      ask(job, key, **values)
+    # key: of the format. progress: of a transfer. The queue asks it again each time, so that the
+    # time that is left goes on.
+    def show(job, key, progress = nil, **values)
+      job.step = step(key, progress, **values)
+      ask(job, key, **values, **progress&.values.to_h)
     end
+
+    def step(key, progress = nil, **values) = -> { Formats.text(key, **values, **progress&.values.to_h, question: nil) }
 
     # Asks for the device as long as there is none. After that, only the queue shows the job.
     def ask(job, key, **values)
@@ -340,7 +343,7 @@ module OkuriPetti
     def fetch(file, job)
       progress = Progress.new(file.size)
       # The device can be chosen meanwhile.
-      shows = -> { show(job, "steps.downloading", device: job.device&.title, file: Disk.name(file), **progress.values) }
+      shows = -> { show(job, "steps.downloading", progress, device: job.device&.title, file: Disk.name(file)) }
       path = @disk.reserve(file.size, file: file) do |space|
         shows.call
         stoppable do
@@ -361,7 +364,7 @@ module OkuriPetti
     def deliver(path, file, job)
       label = job.device.title
       progress = Progress.new(file.size || File.size(path))
-      sends = -> { show(job, "steps.sending", device: label, file: Disk.name(file), **progress.values) }
+      sends = -> { show(job, "steps.sending", progress, device: label, file: Disk.name(file)) }
       lock = sending(job.device)
       if lock.locked?
         job.delivery = :waits

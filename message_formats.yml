@@ -7,7 +7,7 @@
 #   {file}    movie.mkv              {title}     movie.mkv (4.5 GB)
 #   {device}  Anu's Laptop           {question}  the question below, until a device is chosen
 #   {percent} 42.00%                 {done}      1.9 GB
-#   {total}   4.5 GB                 {speed}     12 MB/s
+#   {total}   4.5 GB                 {speed}     12 MB/s · 4m left, see "speed" below
 #   {count}   2                      {s}         "s", or nothing when {count} is 1
 #   {number}  1️⃣                     {error}     a text from "errors" below, or from a server
 #
@@ -67,7 +67,7 @@ steps:
   # When: a file is downloading. Without a device the question is below it.
   #
   # ⬇️ Downloading 42.00%, then send to Anu's Laptop:
-  # 1.9 GB / 4.5 GB · 12 MB/s
+  # 1.9 GB / 4.5 GB · 12 MB/s · 4m left
   # movie.mkv
   downloading: |
     ⬇️ Downloading[ {percent}][, then send to {device}]:
@@ -99,12 +99,23 @@ steps:
   # When: the file is on its way to the device.
   #
   # 📤 Sending to Anu's Laptop 42.00%:
-  # 1.9 GB / 4.5 GB · 12 MB/s
+  # 1.9 GB / 4.5 GB · 12 MB/s · 4m left
   # movie.mkv
   sending: |
     📤 Sending to {device}[ {percent}]:
     {done}[ / {total}][ · {speed}]
     {file}
+
+# The {speed} of a download or a delivery, with the time that is left. There is no time in the first
+# seconds, when nothing moves, or when the size of the file is not known.
+#
+# 12 MB/s · 4m left
+speed:
+  line: "{speed}[ · {left}]"
+  # {left} is one of these. The minutes are missing when it is a full hour.
+  hours: "{hours}h[ {minutes}m] left"
+  minutes: "{minutes}m left"
+  seconds: "{seconds}s left"
 
 # When: the device has the file.
 #
@@ -310,7 +321,7 @@ kept_file: |
 # Current Queue
 #
 # 1️⃣ ⬇️ Downloading 42.00%, then send to Anu's Laptop:
-# 1.9 GB / 4.5 GB · 12 MB/s
+# 1.9 GB / 4.5 GB · 12 MB/s · 4m left
 # movie.mkv
 #
 # 2️⃣ ⏳ Waiting to download, then send to Anu's Laptop:

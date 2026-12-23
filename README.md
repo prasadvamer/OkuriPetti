@@ -34,7 +34,7 @@ Only Docker is needed. Ruby and the gems live inside the container.
 
 5. Log in to Tailscale, see below.
 
-Then send the bot a file or a link. The download starts at once, and the same message shows the progress and asks for the device. You can tap a device while it waits or downloads, or not at all. After the tap, one message with the queue shows all transfers, the same as `/status`. It stays until nothing is left, and the result of each file comes in a short message of its own:
+Then send the bot a file or a link. The download starts at once, and the same message shows the progress and asks for the device. You can tap a device while it waits or downloads, or not at all. After the tap, one message with the queue shows all transfers with their speed and the time that is left, the same as `/status`. It stays until nothing is left, and the result of each file comes in a short message of its own:
 
 - Each file shows whether it is downloading or being sent, or waits to download or to be sent, and what it waits for.
 - Files for different devices are downloaded and sent at the same time, up to three. The next one waits until one of them has ended.
