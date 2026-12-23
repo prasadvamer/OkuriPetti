@@ -67,12 +67,14 @@ checking: |
 
 # When: a file is downloading.
 #
-# ⬇️ 42.00%: 1.9 GB / 4.5 GB · 12 MB/s
+# ⬇️ 42.00%:
+# 1.9 GB / 4.5 GB · 12 MB/s
 # movie.mkv
 #
 # Where should it go?
 downloading: |
-  ⬇️[ {percent}]: {done}[ / {total}][ · {speed}]
+  ⬇️[ {percent}]:
+  {done}[ / {total}][ · {speed}]
   {file}[
 
   {question}]
@@ -91,10 +93,12 @@ downloaded: |
 
 # When: the file is on its way to the device.
 #
-# 📤 Sending to Anu's Laptop 42.00%: 1.9 GB / 4.5 GB · 12 MB/s
+# 📤 Sending to Anu's Laptop 42.00%:
+# 1.9 GB / 4.5 GB · 12 MB/s
 # movie.mkv
 sending: |
-  📤 Sending to {device}[ {percent}]: {done}[ / {total}][ · {speed}]
+  📤 Sending to {device}[ {percent}]:
+  {done}[ / {total}][ · {speed}]
   {file}
 
 # When: the device has the file.
@@ -227,19 +231,28 @@ kept_file: |
 #
 # Current Queue
 #
-# 1️⃣ ⬇️ 42.00%: 1.9 GB / 4.5 GB · 12 MB/s
+# 1️⃣ ⬇️ 42.00%:
+# 1.9 GB / 4.5 GB · 12 MB/s
 # movie.mkv
 #
-# 2️⃣ ⏳ Waiting:
+# 2️⃣ ⏳ Waiting for Anu's Laptop:
 # song.mp3 (8.0 MB)
+#
+# 3️⃣ ⏳ Waiting:
+# photo.zip (20 MB)
 #
 # 💾 136 GB free
 status:
   head: "Current Queue"
   # {step} is "checking", "downloading" or "sending" from above, without the question.
   running: "{number} {step}"
+  # When: no device is chosen yet.
   waiting: |
     {number} ⏳ Waiting:
+    {title}
+  # When: a device is chosen.
+  waiting_for_device: |
+    {number} ⏳ Waiting for {device}:
     {title}
   # When: nothing runs or waits.
   empty: "No 📁 File or 🔗 Link is waiting to be sent now."

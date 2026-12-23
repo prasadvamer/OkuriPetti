@@ -300,11 +300,12 @@ class MessageHandlerTest < Minitest::Test
     assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.\n\n💾 136 GB free", texts.last
     file = OkuriPetti::IncomingFile.new(id: "x", name: "a.mkv", size: 5)
     tv = Struct.new(:title).new("TV")
-    @worker.list = [[Job.new("11", file, tv), "⬇️ 42.00%: 2 B / 5 B\na.mkv"], [Job.new("22", file.with(name: "b"), tv), nil]]
+    @worker.list = [[Job.new("11", file, tv), "⬇️ 42.00%:\n2 B / 5 B\na.mkv"], [Job.new("22", file.with(name: "b"), tv), nil],
+                    [Job.new("33", file.with(name: "c"), nil), nil]]
     command("/status")
-    assert_equal "Current Queue\n\n1️⃣ ⬇️ 42.00%: 2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting:\nb (5 B)\n\n💾 136 GB free", texts.last
-    assert_equal ["1️⃣ 🛑 Cancel", "2️⃣ 🛑 Cancel"], buttons.map(&:first)
-    assert_equal %w[ask:11 ask:22], buttons.map(&:last)
+    assert_equal "Current Queue\n\n1️⃣ ⬇️ 42.00%:\n2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting for TV:\nb (5 B)\n\n3️⃣ ⏳ Waiting:\nc (5 B)\n\n💾 136 GB free", texts.last
+    assert_equal ["1️⃣ 🛑 Cancel", "2️⃣ 🛑 Cancel", "3️⃣ 🛑 Cancel"], buttons.map(&:first)
+    assert_equal %w[ask:11 ask:22 ask:33], buttons.map(&:last)
     tap("ask:22", file: false)
     assert_equal "🛑 Cancel this one?\nb (5 B)\n\nFor TV", texts.last
     assert_equal %w[stop:22 close], buttons.map(&:last)

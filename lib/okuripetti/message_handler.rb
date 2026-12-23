@@ -135,8 +135,11 @@ module OkuriPetti
       return if jobs.empty?
 
       numbered(jobs, per_row: 2, head: Formats.text("status.head"), tail: storage_line, button: "buttons.cancel_number") do |(job, step), number|
-        values = step ? { step: step } : { title: Disk.title(job.file) }
-        [Formats.text(step ? "status.running" : "status.waiting", number: number, **values), "ask:#{job.id}"]
+        text = if step then Formats.text("status.running", number: number, step: step)
+               elsif job.device then Formats.text("status.waiting_for_device", number: number, device: job.device.title, title: Disk.title(job.file))
+               else Formats.text("status.waiting", number: number, title: Disk.title(job.file))
+               end
+        [text, "ask:#{job.id}"]
       end
     end
 
