@@ -56,15 +56,38 @@ module OkuriPetti
       return unless update.respond_to?(:from) && update.from
       return @logger.info("Ignored a message from user #{update.from.id}") unless @allowed_ids.include?(update.from.id)
 
-      case update
-      when Telegram::Bot::Types::Message then message(update) if update.chat.type == "private"
-      when Telegram::Bot::Types::CallbackQuery then button(update)
+      guarded(update) do
+        case update
+        when Telegram::Bot::Types::Message then message(update) if update.chat.type == "private"
+        when Telegram::Bot::Types::CallbackQuery then button(update)
+        end
       end
-    rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
-      @logger.error("Could not answer (#{e.class})")
     end
 
     private
+
+    # An error with one message must not stop the bot, which would lose the queue of everybody.
+    def guarded(update)
+      yield
+    rescue Telegram::Bot::Exceptions::ResponseError, Faraday::Error => e
+      @logger.error("Could not answer (#{e.class})")
+    rescue StandardError => e
+      log_unexpected(e)
+      tell_unexpected(update)
+    end
+
+    # Without the text of the error, which could contain the bot token.
+    def log_unexpected(error) = @logger.error("#{error.class} in #{error.backtrace&.first}")
+
+    # The user's message stays, so that a file does not have to be found again.
+    def tell_unexpected(update)
+      text = Formats.error(:unexpected)
+      return answer(update, text) if update.is_a?(Telegram::Bot::Types::CallbackQuery)
+
+      own_status(update).finish(Formats.text("failed", error: text))
+    rescue StandardError => e
+      log_unexpected(e)
+    end
 
     def message(message)
       if (file = IncomingFile.from_message(message))
@@ -75,13 +98,13 @@ module OkuriPetti
       else
         command(message)
       end
-    rescue Devices::Error, Taildrop::Error => e
+    rescue Devices::Error => e
       status_for(message).finish(Formats.text("failed", error: e.message))
     end
 
     def command(message)
       case message.text.to_s[%r{\A/(\w+)}, 1]
-      when "devices" then reply(message, device_list)
+      when "devices" then devices(message)
       when "files" then files(message)
       when "status" then status(message)
       when "retry"
@@ -90,6 +113,17 @@ module OkuriPetti
       else
         # Also removes the buttons that another program left at the bottom of the chat.
         reply(message, help, reply_markup: { remove_keyboard: true })
+      end
+    end
+
+    # Tailscale and the devices can need some seconds to answer. The others must not wait for that.
+    def devices(message)
+      @background.call do
+        guarded(message) do
+          reply(message, device_list)
+        rescue Devices::Error, Taildrop::Error => e
+          status_for(message).finish(Formats.text("failed", error: e.message))
+        end
       end
     end
 
@@ -311,7 +345,7 @@ module OkuriPetti
     rescue Devices::Error => e
       status.finish(Formats.text("failed", error: e.message))
     rescue StandardError => e
-      @logger.error("#{e.class} in #{e.backtrace&.first}")
+      log_unexpected(e)
       status.finish(Formats.text("failed", error: Formats.error(:unexpected)))
     end
 

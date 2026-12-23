@@ -18,11 +18,14 @@ module OkuriPetti
 
     # interval: seconds between two calls of the progress block.
     # busy_pause: seconds before another try, see send_file.
-    def initialize(command: "tailscale", stall_limit: STALL_LIMIT, interval: 3, busy_pause: 10)
+    # status_limit: seconds that tailscale gets to tell its status. ping_limit: for each ping.
+    def initialize(command: "tailscale", stall_limit: STALL_LIMIT, interval: 3, busy_pause: 10, status_limit: 10, ping_limit: 5)
       @command = command
       @stall_limit = stall_limit
       @interval = interval
       @busy_pause = busy_pause
+      @status_limit = status_limit
+      @ping_limit = ping_limit
     end
 
     # Raises an Error with the reason when the device cannot receive a file now.
@@ -80,12 +83,16 @@ module OkuriPetti
     # "Online" stays true for some minutes after a device has gone. So we also ask the
     # device itself, at the address where it receives files.
     def answers?(peer, tries: 1)
-      _output, status = Open3.capture2e(@command, "ping", "--peerapi", "--c=#{tries}", "--timeout=5s", peer["TailscaleIPs"].first)
+      _output, status = Open3.capture2e(*limited((tries + 1) * @ping_limit), "ping", "--peerapi", "--c=#{tries}", "--timeout=#{@ping_limit}s",
+                                       peer["TailscaleIPs"].first)
       status.success?
     end
 
+    # tailscale can hang. After this many seconds it is stopped, which looks like any other failure.
+    def limited(seconds) = ["timeout", "--kill-after=1", seconds.to_s, @command]
+
     def peers
-      output, error, status = Open3.capture3(@command, "status", "--json")
+      output, error, status = Open3.capture3(*limited(@status_limit), "status", "--json")
       state = status.success? ? JSON.parse(output) : {}
       case state["BackendState"]
       when "Running" then (state["Peer"] || {}).values

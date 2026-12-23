@@ -71,6 +71,11 @@ rescue Faraday::Error => e
   logger.error("Cannot reach the Bot API server (#{e.class}), retrying in 5 seconds")
   sleep 5
   retry
+rescue StandardError => e
+  # The running transfers go on. Without the text of the error, which could contain the token.
+  logger.error("#{e.class} in #{e.backtrace&.first}, going on in 5 seconds")
+  sleep 5
+  retry
 rescue Interrupt
   logger.info("Stopped")
 end

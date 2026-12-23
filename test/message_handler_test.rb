@@ -199,7 +199,60 @@ class MessageHandlerTest < Minitest::Test
   end
 
   # Stands in for Taildrop#online.
-  def online(devices) = devices.to_h { |device| [device, device.id == "laptop"] }
+  def online(devices)
+    raise @online_error if @online_error
+
+    devices.to_h { |device| [device, device.id == "laptop"] }
+  end
+
+  def test_devices_does_not_block_the_bot
+    waiting = []
+    @handler.instance_variable_set(:@background, ->(&work) { waiting << work })
+    command("/devices")
+    assert_empty @api.calls
+    command("/start")
+    assert_includes texts.last, "/status"
+    waiting.each(&:call)
+    assert_equal "• Laptop: online\n\n• tv: offline", texts.last
+  end
+
+  def test_devices_tells_what_is_wrong
+    @online_error = OkuriPetti::Taildrop::Error.new("Tailscale does not answer")
+    command("/devices")
+    assert_equal ["❌ Tailscale does not answer"], texts
+    @online_error = IOError.new("secret")
+    command("/devices")
+    assert_equal UNEXPECTED, texts.last
+  end
+
+  UNEXPECTED = "❌ Failed: unexpected error, see the log".freeze
+
+  # Every use of the kept files fails. Returns the log.
+  def break_storage
+    @storage.define_singleton_method(:all) { raise IOError, "secret" }
+    StringIO.new.tap { |log| @handler.instance_variable_set(:@logger, Logger.new(log)) }
+  end
+
+  def test_an_unexpected_error_does_not_stop_the_bot
+    log = break_storage
+    command("/files")
+    assert_equal [UNEXPECTED], texts
+    assert_empty deleted # the user's message stays
+    tap("file:ab12cd34", file: false)
+    assert_equal [:answer_callback_query, UNEXPECTED.delete_prefix("❌ ")], [@api.calls.last[0], texts.last]
+    assert_match "IOError in ", log.string
+    refute_match "secret", log.string
+    command("/start") # the next message works
+    assert_includes texts.last, "/status"
+  end
+
+  def test_an_unexpected_error_that_cannot_be_told
+    log = break_storage
+    @api.define_singleton_method(:send_message) { |**| raise IOError, "secret" }
+    command("/files")
+    assert_equal 2, log.string.scan("IOError in ").size
+    refute_match "secret", log.string
+  end
 
   def test_devices
     @handler.handle(Telegram::Bot::Types::Message.new(fields(1, text: "/devices")))

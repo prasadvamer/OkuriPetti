@@ -91,6 +91,35 @@ class TaildropTest < Minitest::Test
     assert_equal [0.01, 0.02, 0.03, 0.04, 0.05], seen
   end
 
+  # A tailscale that never answers one of its commands. Returns the taildrop.
+  def hanging(name)
+    taildrop(status_limit: 0.5, ping_limit: 0.3).tap do
+      script = File.join(@dir, "tailscale")
+      File.write(script, File.read(script).sub("\n", "\nif [ \"$1\" = #{name} ]; then echo $$ >> #{@dir}/pids; exec sleep 60; fi\n"))
+    end
+  end
+
+  def assert_no_process_left
+    pids = File.readlines(File.join(@dir, "pids")).map(&:to_i)
+    refute_empty pids
+    pids.each { |pid| assert_raises(Errno::ESRCH) { Process.kill(0, pid) } }
+  end
+
+  def test_a_status_that_hangs
+    source = hanging("status")
+    [-> { source.online([device("my-laptop")]) }, -> { source.send_file("/a.mkv", device("my-laptop")) }].each do |call|
+      assert_equal "Tailscale does not answer", assert_raises(OkuriPetti::Taildrop::Error, &call).message
+    end
+    assert_no_process_left
+  end
+
+  def test_a_ping_that_hangs
+    source = hanging("ping")
+    assert_equal [false], source.online([device("my-laptop")]).values
+    assert_match "does not answer", assert_raises(OkuriPetti::Taildrop::Error) { source.send_file("/a.mkv", device("my-laptop")) }.message
+    assert_no_process_left
+  end
+
   def test_online
     assert_equal [true, false, false, false], taildrop.online(%w[my-laptop ipad tv gone].map { |name| device(name) }).values
   end
