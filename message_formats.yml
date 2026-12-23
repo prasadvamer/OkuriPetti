@@ -15,9 +15,6 @@
 # The times and the empty lines in the lists are in settings.yaml.
 
 # ---------------------------------------------------------------- One file
-#
-# "checking", "downloading" and "sending" are also the lines of the queue, see "status" below.
-# As soon as a device is chosen, only the queue shows the file.
 
 # When: no device is chosen yet.
 question: "Where should it go?"
@@ -30,67 +27,84 @@ device_name: "[{owner}'s ]{label}"
 # When: a link arrives, before its download.
 checking_link: "🔎 Checking the link"
 
-# When: a new file or link arrives.
-#
-# 📥 New file:
-# movie.mkv (4.5 GB)
-#
-# Waiting for 2 other files
-# Where should it go?
-new_file: |
-  📥 New file:
-  {title}
+# The way of a file. The message with the question shows these until a device is chosen. After that,
+# only the queue shows them, see "status" below.
+steps:
+  # When: a new file or link arrives.
+  #
+  # 📥 New file:
+  # movie.mkv (4.5 GB)
+  #
+  # Waiting to download, after 2 other files
+  # Where should it go?
+  new_file: |
+    📥 New file:
+    {title}
 
-  [Waiting for {count} other file{s}
-  ]{question}
+    [Waiting to download, after {count} other file{s}
+    ]{question}
 
-# When: it is the turn of the file, just before the download.
-#
-# 🔎 Checking:
-# movie.mkv (4.5 GB)
-#
-# Where should it go?
-checking: |
-  🔎 Checking:
-  {title}[
+  # When: the file waits for its download. Only in the queue.
+  #
+  # ⏳ Waiting to download, then send to Anu's Laptop:
+  # movie.mkv (4.5 GB)
+  waiting_to_download: |
+    ⏳ Waiting to download[, then send to {device}]:
+    {title}
 
-  {question}]
+  # When: it is the turn of the file, just before the download.
+  #
+  # 🔎 Checking:
+  # movie.mkv (4.5 GB)
+  #
+  # Where should it go?
+  checking: |
+    🔎 Checking:
+    {title}[
 
-# When: a file is downloading.
-#
-# ⬇️ 42.00%:
-# 1.9 GB / 4.5 GB · 12 MB/s
-# movie.mkv
-#
-# Where should it go?
-downloading: |
-  ⬇️[ {percent}]:
-  {done}[ / {total}][ · {speed}]
-  {file}[
+    {question}]
 
-  {question}]
+  # When: a file is downloading. Without a device the question is below it.
+  #
+  # ⬇️ Downloading 42.00%, then send to Anu's Laptop:
+  # 1.9 GB / 4.5 GB · 12 MB/s
+  # movie.mkv
+  downloading: |
+    ⬇️ Downloading[ {percent}][, then send to {device}]:
+    {done}[ / {total}][ · {speed}]
+    {file}[
 
-# When: the download ends and no device was chosen.
-#
-# ✅ Downloaded:
-# movie.mkv (4.5 GB)
-#
-# Send it with /files
-downloaded: |
-  ✅ Downloaded:
-  {title}
+    {question}]
 
-  Send it with /files
+  # When: the download ends and no device was chosen.
+  #
+  # ✅ Downloaded:
+  # movie.mkv (4.5 GB)
+  #
+  # Choose a device for it in /files
+  downloaded: |
+    ✅ Downloaded:
+    {title}
 
-# When: the file is on its way to the device.
-#
-# 📤 Sending to Anu's Laptop 42.00%:
-# 1.9 GB / 4.5 GB · 12 MB/s
-# movie.mkv
-sending: |
-  📤 Sending to {device}[ {percent}]:
-  {done}[ / {total}][ · {speed}]
-  {file}
+    Choose a device for it in /files
+
+  # When: the file is here, but the device still gets another one.
+  #
+  # ⏳ Waiting to send to Anu's Laptop:
+  # movie.mkv (4.5 GB)
+  waiting_to_send: |
+    ⏳ Waiting to send to {device}:
+    {title}
+
+  # When: the file is on its way to the device.
+  #
+  # 📤 Sending to Anu's Laptop 42.00%:
+  # 1.9 GB / 4.5 GB · 12 MB/s
+  # movie.mkv
+  sending: |
+    📤 Sending to {device}[ {percent}]:
+    {done}[ / {total}][ · {speed}]
+    {file}
 
 # When: the device has the file.
 #
@@ -115,6 +129,13 @@ ended:
   cancelled: |
     🛑 Cancelled[ by {owner}]:
     {title}
+
+  # When: the same, but in the middle of a download from Telegram, which nobody can stop.
+  cancelled_goes_on: |
+    🛑 Cancelled[ by {owner}]:
+    {title}
+
+    Telegram still downloads it in the background, see /status
 
   # When: the same, but after the download, while sending.
   cancelled_file_kept: |
@@ -252,31 +273,20 @@ kept_file: |
 #
 # Current Queue
 #
-# 1️⃣ ⬇️ 42.00%:
+# 1️⃣ ⬇️ Downloading 42.00%, then send to Anu's Laptop:
 # 1.9 GB / 4.5 GB · 12 MB/s
 # movie.mkv
 #
-# 2️⃣ ⏳ For Anu's Laptop:
+# 2️⃣ ⏳ Waiting to download, then send to Anu's Laptop:
 # song.mp3 (8.0 MB)
 #
 # Waiting for 1️⃣ to finish
 #
-# 3️⃣ ⏳ Waiting:
-# photo.zip (20 MB)
-#
 # 💾 136 GB free
 status:
   head: "Current Queue"
-  # {step} is "checking", "downloading" or "sending" from above, without the question.
-  running: "{number} {step}"
-  # When: no device is chosen yet.
-  waiting: |
-    {number} ⏳ Waiting:
-    {title}
-  # When: a device is chosen.
-  waiting_for_device: |
-    {number} ⏳ For {device}:
-    {title}
+  # {step} is one of the "steps" from above, without the question.
+  file: "{number} {step}"
   # The line below a waiting file, after an empty line.
   # When: it waits for the file with this number.
   reason_number: "Waiting for {number} to finish"
@@ -284,6 +294,12 @@ status:
   reason_any: "Waiting for any current transfer to finish"
   # When: nothing runs or waits.
   empty: "No 📁 File or 🔗 Link is waiting to be sent now."
+  # Below the queue, also when nothing else runs or waits. Then the names of the files, each on its line.
+  # When: the Telegram server still downloads files that somebody cancelled.
+  #
+  # ⬇️ Still downloading in the background (cancelled):
+  # movie.mkv (4.5 GB)
+  background: "⬇️ Still downloading in the background (cancelled):"
   # The last line, also when nothing runs or waits. The space on the machine where the bot runs.
   storage: "💾 {free} free"
 

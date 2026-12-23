@@ -42,12 +42,13 @@ Telegram::Bot.configure { |config| config.connection_timeout = 30 }
 bot = Telegram::Bot::Client.new(token, url: api_url, allowed_updates: OkuriPetti::MessageHandler::UPDATES)
 
 taildrop = OkuriPetti::Taildrop.new
-disk = OkuriPetti::Disk.new([staging_dir, __dir__])
+download = OkuriPetti::TelegramDownload.new(token: token, api_url: api_url, staging_dir: staging_dir, logger: logger)
+disk = OkuriPetti::Disk.new([staging_dir, __dir__], background: download.method(:missing))
 web = OkuriPetti::WebDownload.new(staging_dir: staging_dir, logger: logger, space_left: disk.method(:available))
 server_dirs = File.join(File.dirname(staging_dir), token, "*") # inside are documents, videos, temp and so on
 storage = OkuriPetti::Storage.new(staging_dir, settings: settings, server_dirs: server_dirs, logger: logger)
 worker = OkuriPetti::Worker.new(
-  download: OkuriPetti::TelegramDownload.new(token: token, api_url: api_url, staging_dir: staging_dir, logger: logger),
+  download: download,
   web: web,
   disk: disk,
   taildrop: taildrop,

@@ -29,7 +29,7 @@ class MessageHandlerTest < Minitest::Test
       next jobs << [file.name, device.id, *path] if device
 
       (@asked ||= []) << [file, buttons]
-      status.show(OkuriPetti::Formats.text("new_file", title: OkuriPetti::Disk.title(file), count: nil, s: "", question: "Where should it go?"), buttons: buttons)
+      status.show(OkuriPetti::Formats.text("steps.new_file", title: OkuriPetti::Disk.title(file), count: nil, s: "", question: "Where should it go?"), buttons: buttons)
     end
     worker.define_singleton_method(:asked) { @asked || [] }
     worker.define_singleton_method(:asking) { |_message_id| @asking }
@@ -41,6 +41,8 @@ class MessageHandlerTest < Minitest::Test
     worker.define_singleton_method(:status) { @status }
     worker.define_singleton_method(:jobs) { @list || [] }
     worker.define_singleton_method(:list=) { |list| @list = list }
+    worker.define_singleton_method(:background) { @background || [] }
+    worker.define_singleton_method(:background=) { |files| @background = files }
     worker.define_singleton_method(:cancel) do |id, by:|
       next :refused if @list.to_a.any? { |job, *| job.is_a?(Job) && job.id == id && !job.cancellable_by?(by) }
 
@@ -370,7 +372,7 @@ class MessageHandlerTest < Minitest::Test
   end
 
   # users: who may cancel it.
-  Job = Struct.new(:id, :file, :device, :users) do
+  Job = Struct.new(:id, :file, :device, :users, :path) do
     def cancellable_by?(user) = (users || [1]).include?(user)
   end
 
@@ -379,11 +381,38 @@ class MessageHandlerTest < Minitest::Test
     tv = Struct.new(:title).new("TV")
     @worker.list = [[Job.new("11", file, tv, [2]), "x"], [Job.new("22", file, tv, [1, 2]), nil], [Job.new("33", file, tv, [2]), nil]]
     command("/status")
-    assert_equal 2, texts.last.scan("For TV").size # all are in the list
+    assert_equal 2, texts.last.scan("send to TV").size # all are in the list
     assert_equal [["2️⃣ 🛑 Cancel", "ask:22"]], buttons
     @worker.list = [@worker.jobs[0]]
     command("/status")
     refute(@api.calls.reverse.find { |name, _options| name == :send_message }[1].key?(:reply_markup))
+  end
+
+  def test_a_file_that_is_here_waits_only_to_be_sent
+    file = OkuriPetti::IncomingFile.new(id: "x", name: "a", size: 5)
+    @worker.list = [running, [Job.new("22", file, TV, nil, "/a"), nil, nil]]
+    command("/status")
+    assert_includes texts.last, "2️⃣ ⏳ Waiting to send to TV:\na (5 B)"
+  end
+
+  BACKGROUND = "⬇️ Still downloading in the background (cancelled):".freeze
+
+  def test_cancelled_downloads_that_go_on
+    @worker.background = %w[a b].map { |name| OkuriPetti::IncomingFile.new(id: name, name: name, size: 5) }
+    @worker.list = [running]
+    command("/status")
+    assert_equal "Current Queue\n\n1️⃣ 📤 Sending to TV 1.00%:\na\n\n#{BACKGROUND}\na (5 B)\nb (5 B)\n\n💾 136 GB free", texts.last
+    assert_equal 1, buttons.size # none for them
+  end
+
+  # They must not keep the queue open.
+  def test_only_cancelled_downloads_are_left
+    @worker.background = Array.new(7) { |i| OkuriPetti::IncomingFile.new(id: i.to_s, name: "f#{i}", size: 5) }
+    @keep = 0.05
+    command("/status")
+    assert_equal "No 📁 File or 🔗 Link is waiting to be sent now.\n\n#{BACKGROUND}\n" \
+                 "f0 (5 B)\nf1 (5 B)\nf2 (5 B)\nf3 (5 B)\nf4 (5 B)\n… and 2 more\n\n💾 136 GB free", texts.last
+    wait_until { deleted.include?(50) }
   end
 
   NOT_ALLOWED = "Only the sender or the owner of the device can cancel this.".freeze
@@ -411,8 +440,8 @@ class MessageHandlerTest < Minitest::Test
     @worker.list = [[first, "⬇️ 42.00%:\n2 B / 5 B\na.mkv", nil], [Job.new("22", file.with(name: "b"), tv), nil, first],
                     [Job.new("33", file.with(name: "c"), nil), nil, :any]]
     command("/status")
-    assert_equal "Current Queue\n\n1️⃣ ⬇️ 42.00%:\n2 B / 5 B\na.mkv\n\n2️⃣ ⏳ For TV:\nb (5 B)\n\nWaiting for 1️⃣ to finish\n\n" \
-                 "3️⃣ ⏳ Waiting:\nc (5 B)\n\nWaiting for any current transfer to finish\n\n💾 136 GB free", texts.last
+    assert_equal "Current Queue\n\n1️⃣ ⬇️ 42.00%:\n2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting to download, then send to TV:\nb (5 B)\n\nWaiting for 1️⃣ to finish\n\n" \
+                 "3️⃣ ⏳ Waiting to download:\nc (5 B)\n\nWaiting for any current transfer to finish\n\n💾 136 GB free", texts.last
     assert_equal ["1️⃣ 🛑 Cancel", "2️⃣ 🛑 Cancel", "3️⃣ 🛑 Cancel"], buttons.map(&:first)
     assert_equal %w[ask:11 ask:22 ask:33], buttons.map(&:last)
     tap("ask:22", file: false)
@@ -427,7 +456,7 @@ class MessageHandlerTest < Minitest::Test
     @worker.list = [@worker.jobs[0], @worker.jobs[2]]
     tap("stop:22", file: false)
     assert_equal ["22"], @worker.cancelled
-    assert texts.last.start_with?("Current Queue\n\n1️⃣ ⬇️ 42.00%:\n2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting:\nc (5 B)")
+    assert texts.last.start_with?("Current Queue\n\n1️⃣ ⬇️ 42.00%:\n2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting to download:\nc (5 B)")
     assert_equal [["1️⃣ 🛑 Cancel", "ask:11"], ["2️⃣ 🛑 Cancel", "ask:33"]], buttons
     refute_includes deleted, 50
     @worker.list = [[first, "⬇️ 50.00%:\na.mkv", nil]] # and stays current
@@ -469,10 +498,12 @@ class MessageHandlerTest < Minitest::Test
     file = OkuriPetti::IncomingFile.new(id: "x", name: "n" * 200, size: 999_000_000)
     @worker.list = [[Job.new("ab12cd34", file, Struct.new(:title).new("Some long device name")), nil]] * 20
     command("/status")
-    assert_operator texts.last.size, :<, 4096
-    assert texts.last.end_with?("… and 5 more\n\n💾 136 GB free")
-    assert_equal 15, buttons.size
-    assert_equal 8, @api.calls.reverse.find { |_, options| options[:reply_markup] }[1][:reply_markup][:inline_keyboard].size
+    sent = @api.calls.filter_map { |_name, options| options[:text] }.last
+    assert_operator sent.encode("UTF-16LE").bytesize / 2, :<=, 4096
+    count = buttons.size
+    assert_includes 12..15, count
+    assert texts.last.end_with?("… and #{20 - count} more\n\n💾 136 GB free")
+    assert_equal (count / 2.0).ceil, @api.calls.reverse.find { |_, options| options[:reply_markup] }[1][:reply_markup][:inline_keyboard].size
     assert buttons[11][0].start_with?("1️⃣2️⃣ 🛑")
   end
 

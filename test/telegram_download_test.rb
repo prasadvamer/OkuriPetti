@@ -147,6 +147,28 @@ class TelegramDownloadTest < Minitest::Test
     assert_equal 1, @calls
   end
 
+  def test_a_cancelled_download_is_known_until_it_ends
+    answer_when_released
+    source = download
+    movie = file(200_000)
+    assert_equal [[], 0], [source.cancelled, source.missing]
+    cancelled(source, movie)
+    assert_equal [movie], source.cancelled
+    assert_includes 140_000..150_000, source.missing # 50 kB are on the disk, in whole blocks
+    assert_equal 0, source.missing(movie.with(id: "other id")) # the same file goes on with this download
+    @release << true
+    wait_until { source.cancelled.empty? }
+    assert_equal 0, source.missing
+  end
+
+  def test_a_download_that_stalls_is_not_shown_as_cancelled
+    @answer = ->(_) { sleep 1 }
+    source = download(stall_limit: 0.2)
+    assert_raises(OkuriPetti::TelegramDownload::Error) { source.call(file(10)) }
+    assert_empty source.cancelled
+    assert_equal 10, source.missing # but the server can still write it
+  end
+
   # Two downloads whose parts are both in the temp folder.
   def test_two_downloads_show_their_own_progress
     go_on = { "1" => Queue.new, "2" => Queue.new }

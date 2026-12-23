@@ -31,7 +31,7 @@ module OkuriPetti
     # "0.40%", or nil when the size is not known.
     def percent = @size && format("%.2f%%", @percent || 0)
 
-    # The values for the formats "downloading" and "sending".
+    # The values for the formats "steps.downloading" and "steps.sending".
     def values
       { percent: percent, done: Disk.human(started? ? @seen.last[1] : 0), total: @size && Disk.human(@size),
         speed: speed && "#{Disk.human(speed)}/s" }

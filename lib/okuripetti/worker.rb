@@ -26,10 +26,11 @@ module OkuriPetti
     # path: where the file is, when it was downloaded before.
     # buttons: of the question for the device.
     # step: the text of what the job does now, for the queue.
+    # delivery: :waits when the file is here but the device still gets another one, :sends, or nil.
     # talk: held while the question is shown or removed. answered: it is removed, for good.
     # thread: runs the job. These and cancelled are only for a running job.
     # cancelled_by: the name of the owner of the device, when it was not the sender who cancelled.
-    Job = Struct.new(:id, :file, :device, :status, :path, :buttons, :step, :talk, :answered, :thread, :cancelled, :cancelled_by, keyword_init: true) do
+    Job = Struct.new(:id, :file, :device, :status, :path, :buttons, :step, :delivery, :talk, :answered, :thread, :cancelled, :cancelled_by, keyword_init: true) do
       def initialize(id: SecureRandom.hex(4), talk: Mutex.new, **) = super
 
       # The chat with the bot has the same id as its user.
@@ -90,15 +91,19 @@ module OkuriPetti
       enqueue(Job.new(file: file, device: device, status: status, path: path, buttons: buttons))
     end
 
-    # [[job, step, reason], ...], the running ones first. The step of a waiting job is nil, and
-    # only a waiting job has a reason, see Lane. A cancelled job can still need a moment to end,
+    # [[job, step, reason], ...], the running ones first. The step of a waiting job is nil. The
+    # reason tells what a job waits for, see Lane, or is nil. A cancelled job can still need a moment to end,
     # but it is not in the list any more.
     def jobs
       @lock.synchronize do
-        lanes.flat_map(&:running).reject(&:cancelled).map { |job| [job, job.step, nil] } +
+        running = lanes.flat_map(&:running)
+        running.reject(&:cancelled).map { |job| [job, job.step, (sent_before(job, running) if job.delivery == :waits)] } +
           lanes.flat_map { |lane| lane.waiting.map { |job| [job, nil, lane.reason(job)] } }
       end
     end
+
+    # The files that were cancelled and that the Telegram server still downloads.
+    def background = @download.cancelled
 
     # Returns the job that asks for its device in this message, or nil.
     def asking(message_id)
@@ -191,8 +196,15 @@ module OkuriPetti
 
     def lanes = [@downloads, @deliveries]
 
+    # The job whose file the device of this one gets now.
+    def sent_before(job, running) = running.find { |other| other.delivery == :sends && other.device.address == job.device.address }
+
     def cancelled_text(job, kept: false)
-      Formats.text(kept ? "ended.cancelled_file_kept" : "ended.cancelled", owner: job.cancelled_by, title: Disk.title(job.file))
+      key = if kept then "cancelled_file_kept"
+            elsif background.include?(job.file) then "cancelled_goes_on"
+            else "cancelled"
+            end
+      Formats.text("ended.#{key}", owner: job.cancelled_by, title: Disk.title(job.file))
     end
 
     # The error to raise. key: below "ended" in the formats. The first line goes into the log, so the name of the
@@ -210,7 +222,7 @@ module OkuriPetti
     # Asks for the device of a waiting job, and shows how many are before it.
     def announce(job, lane)
       ahead = @lock.synchronize { lane.ahead(job) }
-      ask(job, "new_file", title: Disk.title(job.file), count: (ahead if ahead.positive?), s: ("s" if ahead > 1).to_s)
+      ask(job, "steps.new_file", title: Disk.title(job.file), count: (ahead if ahead.positive?), s: ("s" if ahead > 1).to_s)
     end
 
     # Starts every job that has nothing to wait for.
@@ -222,7 +234,7 @@ module OkuriPetti
           lane.ready.first([LIMIT - lane.running.size, 0].max).each do |job|
             lane.waiting.delete_if { |waiting| waiting.equal?(job) }
             lane.running << job
-            job.step = Formats.text("checking", title: Disk.title(job.file), question: nil)
+            job.step = Formats.text("steps.checking", title: Disk.title(job.file), question: nil)
             # The thread inherits this. So a cancel can only arrive where the job allows it.
             job.thread = Thread.handle_interrupt(Cancelled => :never) { Thread.new { turn(job, lane) } }
           end
@@ -271,7 +283,7 @@ module OkuriPetti
 
         @kept << job.status.message_id
       end
-      job.status.finish(Formats.text("downloaded", title: Disk.title(file)), keep: :result)
+      job.status.finish(Formats.text("steps.downloaded", title: Disk.title(file)), keep: :result)
       job
     end
 
@@ -311,7 +323,7 @@ module OkuriPetti
     end
 
     def check(job)
-      show(job, "checking", title: Disk.title(job.file))
+      show(job, "steps.checking", title: Disk.title(job.file))
       return job.file unless job.file.is_a?(Link)
 
       file = stoppable { @web.check(job.file) }
@@ -323,12 +335,14 @@ module OkuriPetti
     # Returns the path of the staged file.
     def fetch(file, job)
       progress = Progress.new(file.size)
-      path = @disk.reserve(file.size) do |space|
-        show(job, "downloading", file: Disk.name(file), **progress.values)
+      # The device can be chosen meanwhile.
+      shows = -> { show(job, "steps.downloading", device: job.device&.title, file: Disk.name(file), **progress.values) }
+      path = @disk.reserve(file.size, file: file) do |space|
+        shows.call
         stoppable do
           (file.is_a?(Link) ? @web : @download).call(file) do |bytes|
             progress.bytes = space.used = bytes
-            show(job, "downloading", file: Disk.name(file), **progress.values)
+            shows.call
           end
         end
       end
@@ -343,15 +357,23 @@ module OkuriPetti
     def deliver(path, file, job)
       label = job.device.title
       progress = Progress.new(file.size || File.size(path))
-      show(job, "sending", device: label, file: Disk.name(file), **progress.values)
+      sends = -> { show(job, "steps.sending", device: label, file: Disk.name(file), **progress.values) }
+      lock = sending(job.device)
+      if lock.locked?
+        job.delivery = :waits
+        show(job, "steps.waiting_to_send", device: label, title: Disk.title(file))
+      end
       stoppable do
-        sending(job.device).synchronize do
+        lock.synchronize do
+          job.delivery = :sends
+          sends.call
           @taildrop.send_file(path, job.device) do |percent|
             progress.percent = percent
-            show(job, "sending", device: label, file: Disk.name(file), **progress.values)
+            sends.call
           end
         end
       end
+      job.delivery = nil # the next one has the device now
       @storage.delivered(path, label)
       @logger.info("Delivered to #{job.device.id}")
       finish(job, Formats.text("delivered", device: label, title: Disk.title(file)), keep: :result)

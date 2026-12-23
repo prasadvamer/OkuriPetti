@@ -3,6 +3,7 @@ require "json"
 require "net/http"
 require "securerandom"
 require_relative "formats"
+require_relative "incoming_file"
 
 module OkuriPetti
   # Downloads a Telegram file with the local Bot API server and moves it to staging.
@@ -21,7 +22,8 @@ module OkuriPetti
 
     # A download on the server. request: the thread that asks for it.
     # before: the parts that were there when it started. part: the name of its own one.
-    Claim = Struct.new(:request, :before, :part)
+    # file: only when it is abandoned. stalled: we gave up, nobody cancelled it.
+    Claim = Struct.new(:request, :before, :part, :file, :stalled)
 
     # tries: how often we continue a refused download without getting a single new byte.
     def initialize(token:, api_url:, staging_dir:, logger:, interval: 3, read_timeout: READ_TIMEOUT,
@@ -54,6 +56,7 @@ module OkuriPetti
             moved_at = clock
             yield bytes if block_given?
           elsif clock - moved_at > @stall_limit
+            claim.stalled = true
             raise Error, Formats.error(:no_new_data, minutes: @stall_limit / 60)
           end
         end
@@ -75,6 +78,16 @@ module OkuriPetti
       abandon(file, claim) if claim&.request&.alive?
     end
 
+    # The files that somebody cancelled and that the server still downloads.
+    def cancelled = @lock.synchronize { @abandoned.values.reject(&:stalled).map(&:file) }
+
+    # The bytes that the server will still write for downloads that nobody waits for.
+    # wanted: does not count, because the download of this file goes on for its new job.
+    def missing(wanted = nil)
+      claims = @lock.synchronize { @abandoned.values }.reject { |claim| wanted.is_a?(IncomingFile) && claim.file.key == wanted.key }
+      claims.sum { |claim| [claim.file.size.to_i - downloaded(claim), 0].max }
+    end
+
     private
 
     def ask(file_id)
@@ -90,7 +103,10 @@ module OkuriPetti
 
     # The server cannot stop a download. So we let it end, and then delete the file.
     def abandon(file, claim)
-      @lock.synchronize { @abandoned[file.key] = claim }
+      @lock.synchronize do
+        claim.file = file
+        @abandoned[file.key] = claim
+      end
       Thread.new do
         path = claim.request.value
         mine = @lock.synchronize { @abandoned.delete(file.key) if @abandoned[file.key].equal?(claim) }
@@ -101,7 +117,7 @@ module OkuriPetti
     end
 
     # When the user sends the same file again, we go on with the download that still runs.
-    def take_back(file) = @lock.synchronize { @abandoned.delete(file.key) }
+    def take_back(file) = @lock.synchronize { @abandoned.delete(file.key)&.tap { |claim| claim.stalled = nil } }
 
     # Returns the path, or nil when we should ask again.
     def try_get_file(file_id)

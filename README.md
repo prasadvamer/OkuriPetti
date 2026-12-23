@@ -36,6 +36,7 @@ Only Docker is needed. Ruby and the gems live inside the container.
 
 Then send the bot a file or a link. The download starts at once, and the same message shows the progress and asks for the device. You can tap a device while it waits or downloads, or not at all. After the tap, one message with the queue shows all transfers, the same as `/status`. It stays until nothing is left, and the result of each file comes in a short message of its own:
 
+- Each file shows whether it is downloading or being sent, or waits to download or to be sent, and what it waits for.
 - Files for different devices are downloaded and sent at the same time, up to three. The next one waits until one of them has ended.
 - Files for the same device go one after the other, in the order in which they came.
 - As long as you have not tapped a device, a file waits only for your other files without a device. After the tap it waits only for that device.
@@ -56,7 +57,7 @@ All texts, icons and buttons of the bot are in `message_formats.yml`, with a sam
 | `/devices` | Shows the connected devices and their status. |
 | `/retry` | Tries your last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
 
-The Telegram server cannot stop a download. After a cancel it goes on in the background, and then the bot deletes the file. A download from a link stops at once.
+The Telegram server cannot stop a download. After a cancel it goes on in the background and uses the connection, and then the bot deletes the file. Until then `/status` shows it below the queue, and the check of the free space counts what is still to come. After a restart the bot does not know these downloads any more. A download from a link stops at once.
 
 ### Links
 

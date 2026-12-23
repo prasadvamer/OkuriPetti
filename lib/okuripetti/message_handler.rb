@@ -15,7 +15,9 @@ module OkuriPetti
   class MessageHandler
     UPDATES = %w[message callback_query].freeze
     COMMANDS = %w[files status devices retry].freeze # for /start and for the menu
-    LIST_LIMIT = 15 # with long names, more do not fit into one message
+    LIST_LIMIT = 15
+    BACKGROUND_LIMIT = 5
+    TEXT_LIMIT = 4096 # of Telegram. With long names, less than LIST_LIMIT can fit.
     INDENT = ("\u2003" * 2).freeze # wide spaces, which Telegram does not remove
     CANCEL = "cancel".freeze
     DEVICE = "to:".freeze
@@ -183,7 +185,7 @@ module OkuriPetti
         replace_queue(status)
         Thread.new { keep_current(status) }
       elsif empty
-        show_empty(status, [Formats.text("status.empty"), storage_line].compact.join("\n\n"))
+        show_empty(status, [Formats.text("status.empty"), below_queue].compact.join("\n\n"))
       else
         close(status)
       end
@@ -214,13 +216,15 @@ module OkuriPetti
       jobs = @worker.jobs
       return if jobs.empty?
 
-      numbered(jobs, per_row: 2, head: Formats.text("status.head"), tail: storage_line, button: "buttons.cancel_number") do |(job, step, reason), number|
-        text = if step then Formats.text("status.running", number: number, step: step)
-               elsif job.device then Formats.text("status.waiting_for_device", number: number, device: job.device.title, title: Disk.title(job.file))
-               else Formats.text("status.waiting", number: number, title: Disk.title(job.file))
-               end
+      numbered(jobs, per_row: 2, head: Formats.text("status.head"), tail: below_queue, button: "buttons.cancel_number") do |(job, step, reason), number|
+        text = Formats.text("status.file", number: number, step: step || waiting(job))
         [[text, reason_line(reason, jobs)].compact.join("\n\n"), ("ask:#{job.id}" if job.cancellable_by?(user))]
       end
+    end
+
+    # A file that is already here only waits to be sent.
+    def waiting(job)
+      Formats.text(job.path ? "steps.waiting_to_send" : "steps.waiting_to_download", device: job.device&.title, title: Disk.title(job.file))
     end
 
     # reason: from Worker#jobs. The number is the one that the other job has in the same list.
@@ -229,6 +233,18 @@ module OkuriPetti
 
       index = reason && jobs.index { |job,| job.equal?(reason) }
       Formats.text("status.reason_number", number: keycaps(index + 1)) if index
+    end
+
+    def below_queue = [background, storage_line].compact.join("\n\n").then { |text| text unless text.empty? }
+
+    # The cancelled files that the Telegram server still downloads, or nil. They alone do not keep
+    # the queue open.
+    def background
+      files = @worker.background
+      return if files.empty?
+
+      more = Formats.text("more", count: files.size - BACKGROUND_LIMIT) if files.size > BACKGROUND_LIMIT
+      [Formats.text("status.background"), *files.first(BACKGROUND_LIMIT).map { |file| Disk.title(file) }, more].compact.join("\n")
     end
 
     def storage_line
@@ -266,9 +282,18 @@ module OkuriPetti
         line, data = yield item, number
         [line, ({ text: Formats.text(button, number: number), callback_data: data } if data)]
       end
-      more = Formats.text("more", count: items.size - LIST_LIMIT) if items.size > LIST_LIMIT
+      text = joined(rows, items.size, head, tail)
+      while text.encode("UTF-16LE").bytesize / 2 > TEXT_LIMIT && rows.size > 1 # Telegram counts like this
+        rows.pop
+        text = joined(rows, items.size, head, tail)
+      end
       buttons = rows.filter_map(&:last).each_slice(per_row).to_a
-      [[head, *rows.map(&:first), more, tail].compact.join("\n\n"), (buttons if buttons.any?)]
+      [text, (buttons if buttons.any?)]
+    end
+
+    def joined(rows, count, head, tail)
+      more = Formats.text("more", count: count - rows.size) if count > rows.size
+      [head, *rows.map(&:first), more, tail].compact.join("\n\n")
     end
 
     def keycaps(number) = number.digits.reverse.map { |digit| "#{digit}\uFE0F\u20E3" }.join # 1️⃣
