@@ -134,13 +134,21 @@ module OkuriPetti
       jobs = @worker.jobs
       return if jobs.empty?
 
-      numbered(jobs, per_row: 2, head: Formats.text("status.head"), tail: storage_line, button: "buttons.cancel_number") do |(job, step), number|
+      numbered(jobs, per_row: 2, head: Formats.text("status.head"), tail: storage_line, button: "buttons.cancel_number") do |(job, step, reason), number|
         text = if step then Formats.text("status.running", number: number, step: step)
                elsif job.device then Formats.text("status.waiting_for_device", number: number, device: job.device.title, title: Disk.title(job.file))
                else Formats.text("status.waiting", number: number, title: Disk.title(job.file))
                end
-        [text, "ask:#{job.id}"]
+        [[text, reason_line(reason, jobs)].compact.join("\n\n"), "ask:#{job.id}"]
       end
+    end
+
+    # reason: from Worker#jobs. The number is the one that the other job has in the same list.
+    def reason_line(reason, jobs)
+      return Formats.text("status.reason_any") if reason == :any
+
+      index = reason && jobs.index { |job,| job.equal?(reason) }
+      Formats.text("status.reason_number", number: keycaps(index + 1)) if index
     end
 
     def storage_line
@@ -172,13 +180,15 @@ module OkuriPetti
     # Returns the text and the buttons.
     def numbered(items, per_row:, head:, tail: nil, button: "buttons.number")
       rows = items.first(LIST_LIMIT).each_with_index.map do |item, index|
-        number = (index + 1).digits.reverse.map { |digit| "#{digit}\uFE0F\u20E3" }.join # 1️⃣
+        number = keycaps(index + 1)
         line, data = yield item, number
         [line, { text: Formats.text(button, number: number), callback_data: data }]
       end
       more = Formats.text("more", count: items.size - LIST_LIMIT) if items.size > LIST_LIMIT
       [[head, *rows.map(&:first), more, tail].compact.join("\n\n"), rows.map(&:last).each_slice(per_row).to_a]
     end
+
+    def keycaps(number) = number.digits.reverse.map { |digit| "#{digit}\uFE0F\u20E3" }.join # 1️⃣
 
     # Nothing stops before the user says yes. The button has the id of the job, so a late
     # tap can never stop another one.

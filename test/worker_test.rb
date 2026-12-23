@@ -210,6 +210,7 @@ class WorkerTest < Minitest::Test
       a, b, c = %w[a b c].map { |name| add(name) }
       wait_until { started == %w[a] }
       assert_equal "📥 For Laptop:\nc (3.0 GB)\n\nWaiting for 2 other files", c.texts.last
+      assert_equal [%w[b a], %w[c b]], reasons
       sleep 0.1
       assert_equal %w[a], started
       3.times { @release << 1 }
@@ -218,7 +219,12 @@ class WorkerTest < Minitest::Test
     end
   end
 
-  def running = @worker.jobs.select(&:last).map { |job, _step| job.file.name }
+  def running = @worker.jobs.select { |_job, step| step }.map { |job, _step| job.file.name }
+
+  # The names of the waiting files, and what they wait for.
+  def reasons
+    @worker.jobs.reject { |_job, step, _reason| step }.map { |job, _step, reason| [job.file.name, reason.is_a?(Symbol) ? reason : reason&.file&.name] }
+  end
 
   def devices(count) = (1..count).map { |number| LAPTOP.with(id: "d#{number}", tailscale_name: "d#{number}") }
 
@@ -240,6 +246,7 @@ class WorkerTest < Minitest::Test
       wait_until { started.size == 3 }
       assert_equal "📥 For Laptop:\nd4 (3.0 GB)\n\nWaiting for 1 other file", statuses[3].texts.last
       assert_equal "📥 For Laptop:\nd5 (3.0 GB)\n\nWaiting for 2 other files", statuses[4].texts.last
+      assert_equal [["d4", :any], ["d5", :any]], reasons
       sleep 0.1
       assert_equal %w[d1 d2 d3], running
       @release << 1
@@ -373,7 +380,7 @@ class WorkerTest < Minitest::Test
   def test_a_cancel_while_sending_keeps_the_file
     start(send_file: ->(_path, _device) { sleep }) do
       status = add
-      wait_until { @worker.jobs.first&.last.to_s.start_with?("📤") }
+      wait_until { @worker.jobs.first&.at(1).to_s.start_with?("📤") }
       @worker.cancel(@worker.jobs[0][0].id)
       wait_until { status.texts.last == "🛑 Cancelled\n\nThe file is kept, see /files" }
       assert_equal 1, @storage.all.size

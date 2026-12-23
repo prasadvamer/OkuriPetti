@@ -54,6 +54,13 @@ module OkuriPetti
         earlier = waiting.take_while { |other| !other.equal?(job) }
         [(running + earlier).count { |other| other.blocks?(job) }, running.size + ready(earlier).size - LIMIT + 1, 0].max
       end
+
+      # What a waiting job waits for: the last job before it that blocks it, or :any when
+      # nothing blocks it but the limit is reached.
+      def reason(job)
+        earlier = waiting.take_while { |other| !other.equal?(job) }
+        (running + earlier).reverse.find { |other| other.blocks?(job) } || (:any if running.size >= LIMIT)
+      end
     end
 
     def initialize(download:, web:, disk:, taildrop:, storage:, logger:)
@@ -76,10 +83,12 @@ module OkuriPetti
       enqueue(Job.new(file: file, device: device, status: status, path: path, buttons: buttons))
     end
 
-    # [[job, step], ...], the running ones first. The step of a waiting job is nil.
+    # [[job, step, reason], ...], the running ones first. The step of a waiting job is nil, and
+    # only a waiting job has a reason, see Lane.
     def jobs
       @lock.synchronize do
-        lanes.flat_map(&:running).map { |job| [job, job.step] } + lanes.flat_map(&:waiting).map { |job| [job, nil] }
+        lanes.flat_map(&:running).map { |job| [job, job.step, nil] } +
+          lanes.flat_map { |lane| lane.waiting.map { |job| [job, nil, lane.reason(job)] } }
       end
     end
 
