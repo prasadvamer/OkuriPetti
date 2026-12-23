@@ -382,6 +382,7 @@ class WorkerTest < Minitest::Test
       status = add
       wait_until { @worker.jobs.first&.at(1).to_s.start_with?("📤") }
       @worker.cancel(@worker.jobs[0][0].id)
+      assert_empty @worker.jobs # at once, for /status
       wait_until { status.texts.last == "🛑 Cancelled\n\nThe file is kept, see /files" }
       assert_equal 1, @storage.all.size
     end

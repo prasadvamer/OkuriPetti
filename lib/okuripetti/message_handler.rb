@@ -120,13 +120,19 @@ module OkuriPetti
     end
 
     def status(message)
-      list = queue_list
-      return reply(message, [Formats.text("status.empty"), storage_line].compact.join("\n\n")) unless list
-
-      status = own_status(message)
-      menu(status, *list)
+      show_queue(own_status(message))
       forget(message)
-      Thread.new { keep_current(status) }
+    end
+
+    # In a new message, or in place of the question of a cancel button.
+    def show_queue(status)
+      if (list = queue_list)
+        menu(status, *list)
+        Thread.new { keep_current(status) }
+      else
+        @menu_lock.synchronize { @menus.delete(status.message_id) }
+        status.finish([Formats.text("status.empty"), storage_line].compact.join("\n\n"), keep: :result)
+      end
     end
 
     # Returns the text and the buttons, or nil when the queue is empty.
@@ -234,10 +240,10 @@ module OkuriPetti
         job ? confirm(status, job) : close(status)
       when "stop"
         @worker.cancel(id) ? answer(query) : tapped(query, :ended)
-        close(status)
+        show_queue(status)
       when "close"
         answer(query)
-        close(status)
+        show_queue(status)
       end
     end
 

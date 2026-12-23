@@ -312,9 +312,27 @@ class MessageHandlerTest < Minitest::Test
     assert_equal "🛑 Cancel this one?\nb (5 B)\n\nFor TV", texts.last
     assert_equal %w[stop:22 close], buttons.map(&:last)
     assert_nil @worker.cancelled
+    tap("close", file: false) # the list comes back
+    assert_nil @worker.cancelled
+    assert_equal %w[ask:11 ask:22 ask:33], buttons.map(&:last)
+
+    tap("ask:22", file: false)
+    @worker.list = [@worker.jobs[0], @worker.jobs[2]]
     tap("stop:22", file: false)
     assert_equal ["22"], @worker.cancelled
-    assert_includes deleted, 50
+    assert texts.last.start_with?("Current Queue\n\n1️⃣ ⬇️ 42.00%:\n2 B / 5 B\na.mkv\n\n2️⃣ ⏳ Waiting:\nc (5 B)")
+    assert_equal [["1️⃣ 🛑 Cancel", "ask:11"], ["2️⃣ 🛑 Cancel", "ask:33"]], buttons
+    refute_includes deleted, 50
+    @worker.list = [[first, "⬇️ 50.00%:\na.mkv", nil]] # and stays current
+    wait_until { texts.last.include?("50.00%") }
+  end
+
+  def test_the_last_cancel_leaves_an_empty_queue
+    @keep = 0.1
+    tap("stop:11", file: false)
+    name, options = @api.calls.reverse.find { |call, _options| call == :edit_message_text }
+    assert_equal ["No 📁 File or 🔗 Link is waiting to be sent now.\n\n💾 136 GB free", nil], [options[:text], options[:reply_markup]], name
+    wait_until { deleted.include?(50) }
   end
 
   def test_the_queue_message_stays_current

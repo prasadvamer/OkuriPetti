@@ -84,10 +84,11 @@ module OkuriPetti
     end
 
     # [[job, step, reason], ...], the running ones first. The step of a waiting job is nil, and
-    # only a waiting job has a reason, see Lane.
+    # only a waiting job has a reason, see Lane. A cancelled job can still need a moment to end,
+    # but it is not in the list any more.
     def jobs
       @lock.synchronize do
-        lanes.flat_map(&:running).map { |job| [job, job.step, nil] } +
+        lanes.flat_map(&:running).reject(&:cancelled).map { |job| [job, job.step, nil] } +
           lanes.flat_map { |lane| lane.waiting.map { |job| [job, nil, lane.reason(job)] } }
       end
     end

@@ -52,7 +52,7 @@ All texts, icons and buttons of the bot are in `message_formats.yml`, with a sam
 | Command | What it does |
 | --- | --- |
 | `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. |
-| `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current. Each one has a cancel button, which asks before it stops anything. A file that was already downloaded completely stays in `/files`. |
+| `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current. Each one has a cancel button, which asks before it stops anything and then shows the list again. A file that was already downloaded completely stays in `/files`. |
 | `/devices` | Shows the connected devices and their status. |
 | `/retry` | Tries your last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
 
