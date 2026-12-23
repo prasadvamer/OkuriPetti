@@ -40,6 +40,10 @@ class FakeStatus
     @texts << visible(text)
   end
 
+  # removed: how many messages were taken away.
+  def removed = @removed.to_i
+  def start_over = @removed = removed + 1
+
   def finish(text, keep: :error)
     @keep = keep
     show(text)

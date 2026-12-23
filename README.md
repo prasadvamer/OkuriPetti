@@ -34,7 +34,7 @@ Only Docker is needed. Ruby and the gems live inside the container.
 
 5. Log in to Tailscale, see below.
 
-Then send the bot a file or a link. The download starts at once, and the same message shows the progress and asks for the device. You can tap a device while it waits or downloads, or not at all:
+Then send the bot a file or a link. The download starts at once, and the same message shows the progress and asks for the device. You can tap a device while it waits or downloads, or not at all. After the tap, one message with the queue shows all transfers, the same as `/status`. It stays until nothing is left, and the result of each file comes in a short message of its own:
 
 - Files for different devices are downloaded and sent at the same time, up to three. The next one waits until one of them has ended.
 - Files for the same device go one after the other, in the order in which they came.
@@ -52,7 +52,7 @@ All texts, icons and buttons of the bot are in `message_formats.yml`, with a sam
 | Command | What it does |
 | --- | --- |
 | `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. Then the list comes back. |
-| `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current. Those that you may cancel have a cancel button, which asks before it stops anything and then shows the list again. A file that was already downloaded completely stays in `/files`. |
+| `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current until nothing is left. A chat has only one such message, so the older one goes away. Those that you may cancel have a cancel button, which asks before it stops anything and then shows the list again. A file that was already downloaded completely stays in `/files`. |
 | `/devices` | Shows the connected devices and their status. |
 | `/retry` | Tries your last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
 

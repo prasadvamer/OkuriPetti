@@ -27,11 +27,16 @@ class WorkerTest < Minitest::Test
     OkuriPetti::Worker.new(download: download, web: web, disk: disk, taildrop: taildrop, storage: @storage, logger: SILENT)
   end
 
+  # Returns the steps for the queue, and then what the job tells in the chat.
   def run_job(file: FILE, path: nil, **options)
     @status = status = FakeStatus.new
     @worker = worker(**options)
-    @worker.run(OkuriPetti::Worker::Job.new(file: file, device: LAPTOP, status: status, path: path))
-    status.texts
+    job = OkuriPetti::Worker::Job.new(file: file, device: LAPTOP, status: status, path: path)
+    steps = []
+    job.define_singleton_method(:step=) { |text| steps << visible(super(text)) }
+    @worker.run(job)
+    assert_equal 1, status.texts.size # only the end
+    steps + status.texts
   end
 
   def test_all_steps
@@ -57,32 +62,65 @@ class WorkerTest < Minitest::Test
     shown = []
     status = FakeStatus.new
     status.define_singleton_method(:show) { |text, **| shown << text }
-    worker(download: ->(_file, &progress) { progress.call(1); @path }, send_file: ->(_path, _device, &progress) { progress.call(1) })
-      .run(OkuriPetti::Worker::Job.new(file: FILE.with(name: "a_b.mkv"), device: LAPTOP, status: status))
+    job = OkuriPetti::Worker::Job.new(file: FILE.with(name: "a_b.mkv"), device: LAPTOP, status: status)
+    job.define_singleton_method(:step=) { |text| shown << super(text) }
+    worker(download: ->(_file, &progress) { progress.call(1); @path }, send_file: ->(_path, _device, &progress) { progress.call(1) }).run(job)
     assert_equal 6, shown.size
     shown.each { |text| assert_includes text, "\na_\u200Bb.\u200Bmkv" }
   end
 
   def test_the_owner_is_shown
     status = FakeStatus.new
-    worker.tap { |found| found.add(FILE, LAPTOP.with(owner: "Anu"), status) }
-    assert_equal "📥 For Anu's Laptop:\na.mkv (3.0 GB)", status.texts.last
+    start { @worker.add(FILE, LAPTOP.with(owner: "Anu"), status); wait_until { status.texts.any? } }
+    assert_equal ["✅ Delivered to Anu's Laptop:\na.mkv (3.0 GB)"], status.texts
+  end
+
+  def test_the_question_goes_away_with_the_choice
+    start(download: downloads(started = [])) do
+      a = ask("a", 1)
+      b = ask("b", 2)
+      wait_until { a.texts.size == 3 } # new, checking, downloading
+      before = b.texts.size
+      [1, 2].each { |id| @worker.choose(@worker.asking(id), LAPTOP) }
+      assert_equal [1, 1], [a.removed, b.removed]
+      2.times { @release << 1 }
+      wait_until { [a, b].all? { |status| status.texts.last.to_s.start_with?("✅ Delivered") } }
+      assert_equal [4, before + 1], [a.texts.size, b.texts.size] # only the end, in a new message
+      assert_equal [1, 1], [a.removed, b.removed] # which stays
+    end
+  end
+
+  # The job ends while the choice still removes the question. Then the result must not go away.
+  def test_a_job_that_ends_during_the_choice
+    start(download: downloads([])) do
+      status = ask("a", 1)
+      order = []
+      status.define_singleton_method(:start_over) { sleep 0.2; order << :removed }
+      status.define_singleton_method(:finish) { |*, **| order << :finished }
+      wait_until { @worker.jobs.first&.at(1).to_s.start_with?("⬇️") }
+      choice = Thread.new { @worker.choose(@worker.asking(1), LAPTOP) }
+      @release << 1
+      choice.join
+      wait_until { order.include?(:finished) }
+      sleep 0.3
+      assert_equal %i[removed finished], order
+    end
   end
 
   def test_no_space_means_no_download
     texts = run_job(download: ->(_) { flunk }, free: 3_100_000_000)
-    assert_equal "❌ Not enough space: need 3.3 GB, have 3.1 GB\n\nDelete a kept file with /files, then send /retry", texts.last
+    assert_equal "❌ Not enough space: need 3.3 GB, have 3.1 GB\na.mkv (3.0 GB)\n\nDelete a kept file with /files, then send /retry", texts.last
   end
 
   def test_failed_download_tells_where_it_stopped_and_sends_nothing
     texts = run_job(download: ->(_file, &progress) { progress.call(300_000_000); raise OkuriPetti::TelegramDownload::Error, "gone" },
                     send_file: ->(*) { flunk })
-    assert_equal "❌ Download failed at 10.00%: gone", texts.last
+    assert_equal "❌ Download failed at 10.00%: gone\na.mkv (3.0 GB)", texts.last
   end
 
   def test_failed_delivery_keeps_the_file
     texts = run_job(send_file: ->(*) { raise OkuriPetti::Taildrop::Error, "Laptop is offline" })
-    assert_equal "❌ Not delivered: Laptop is offline\n\nThe file is kept. /retry sends it again.", texts.last
+    assert_equal "❌ Not delivered: Laptop is offline\na.mkv (3.0 GB)\n\nThe file is kept. /retry sends it again.", texts.last
     assert_equal [[@path, false]], @storage.all.map { |file| [file.path, file.delivered] }
     assert_equal :error, @status.keep
   end
@@ -102,7 +140,21 @@ class WorkerTest < Minitest::Test
   def test_bad_link
     web = Object.new
     web.define_singleton_method(:check) { |_link| raise OkuriPetti::WebDownload::Error, "HTTP 404 Not Found" }
-    assert_equal "❌ Link failed: HTTP 404 Not Found", run_job(file: LINK, web: web).last
+    assert_equal "❌ Link failed: HTTP 404 Not Found", run_job(file: LINK, web: web).last # it has no name yet
+    assert_equal "❌ Link failed: HTTP 404 Not Found\na.zip (5.0 MB)", run_job(file: LINK.with(name: "a.zip", size: 5_000_000), web: web).last
+  end
+
+  def test_an_unexpected_error_names_the_file
+    assert_equal "❌ Failed: unexpected error, see the log\na.mkv (3.0 GB)", run_job(download: ->(_) { raise "bug" }).last
+  end
+
+  def test_the_log_does_not_name_the_file
+    log = StringIO.new
+    failing = worker(send_file: ->(*) { raise OkuriPetti::Taildrop::Error, "Laptop is offline" })
+    failing.instance_variable_set(:@logger, Logger.new(log))
+    failing.run(OkuriPetti::Worker::Job.new(file: FILE, device: LAPTOP, status: FakeStatus.new))
+    assert_includes log.string, "Laptop is offline"
+    refute_includes log.string, "a.mkv"
   end
 
   def test_a_kept_file_is_sent_without_a_download
@@ -115,7 +167,7 @@ class WorkerTest < Minitest::Test
   def test_a_kept_file_that_is_gone
     kept = @storage.all.first
     @storage.delete("ab12cd34")
-    assert_equal ["❌ This file is not kept any more"], run_job(file: kept, path: @path, download: ->(_) { flunk })
+    assert_equal ["❌ This file is not kept any more\na.mkv (1 B)"], run_job(file: kept, path: @path, download: ->(_) { flunk })
     assert_nil @worker.retry_failed(FakeStatus.new)
   end
 
@@ -145,14 +197,14 @@ class WorkerTest < Minitest::Test
       a, b, c = %w[a b c].map { |name| add(name) }
       wait_until { @worker.jobs.first[1] == "⬇️ 0.00%:\n0 B / 3.0 GB\na" }
       assert_equal [["a", "⬇️ 0.00%:\n0 B / 3.0 GB\na"], ["b", nil], ["c", nil]], @worker.jobs.map { |job, step| [job.file.name, step] }
-      assert_equal "📥 For Laptop:\nc (3.0 GB)\n\nWaiting for 2 other files", c.texts.first
+      assert_empty c.texts # only the queue shows it
 
       assert @worker.cancel(@worker.jobs[1][0].id, by: 1)
-      assert_equal "🛑 Cancelled", b.texts.last
+      assert_equal "🛑 Cancelled:\nb (3.0 GB)", b.texts.last
       assert_nil @worker.cancel("unknown", by: 1)
       running = @worker.jobs[0][0].id
       assert @worker.cancel(running, by: 1)
-      wait_until { a.texts.last == "🛑 Cancelled" && c.texts.last.start_with?("✅") }
+      wait_until { a.texts.last == "🛑 Cancelled:\na (3.0 GB)" && c.texts.last.to_s.start_with?("✅") }
       assert_equal 1, stopped
       wait_until { @worker.jobs.empty? }
       assert_nil @worker.cancel(running, by: 1)
@@ -197,7 +249,7 @@ class WorkerTest < Minitest::Test
       # "a" is here, so it does not wait for the download of "b".
       file = @storage.all.find { |kept| kept.name == "a" }
       @worker.add(file, LAPTOP, again = FakeStatus.new, path: file.path)
-      wait_until { again.texts.last.start_with?("✅ Delivered") }
+      wait_until { again.texts.last.to_s.start_with?("✅ Delivered") }
       assert_equal %w[a], sent
       refute @worker.kept?(2)
     end
@@ -209,12 +261,11 @@ class WorkerTest < Minitest::Test
     start(download: downloads(started), send_file: ->(path, _) { sent << File.basename(path) }) do
       a, b, c = %w[a b c].map { |name| add(name) }
       wait_until { started == %w[a] }
-      assert_equal "📥 For Laptop:\nc (3.0 GB)\n\nWaiting for 2 other files", c.texts.last
       assert_equal [%w[b a], %w[c b]], reasons
       sleep 0.1
       assert_equal %w[a], started
       3.times { @release << 1 }
-      wait_until { [a, b, c].all? { |status| status.texts.last.start_with?("✅ Delivered") } }
+      wait_until { [a, b, c].all? { |status| status.texts.last.to_s.start_with?("✅ Delivered") } }
       assert_equal [%w[a b c]] * 2, [started, sent]
     end
   end
@@ -233,19 +284,17 @@ class WorkerTest < Minitest::Test
       add("large")
       same = add("same")
       small = add("small", TV)
-      wait_until { small.texts.last.start_with?("✅ Delivered to TV") }
-      assert_equal "📥 For TV:\nsmall (3.0 GB)", small.texts.first
-      assert_equal "📥 For Laptop:\nsame (3.0 GB)\n\nWaiting for 1 other file", same.texts.last
+      wait_until { small.texts.last.to_s.start_with?("✅ Delivered to TV") }
+      assert_equal [%w[same large]], reasons
+      assert_empty same.texts
       assert_equal %w[large], running
     end
   end
 
   def test_not_more_than_three_at_the_same_time
     start(download: downloads(started = [])) do
-      statuses = devices(5).map { |device| add(device.id, device) }
+      devices(5).each { |device| add(device.id, device) }
       wait_until { started.size == 3 }
-      assert_equal "📥 For Laptop:\nd4 (3.0 GB)\n\nWaiting for 1 other file", statuses[3].texts.last
-      assert_equal "📥 For Laptop:\nd5 (3.0 GB)\n\nWaiting for 2 other files", statuses[4].texts.last
       assert_equal [["d4", :any], ["d5", :any]], reasons
       sleep 0.1
       assert_equal %w[d1 d2 d3], running
@@ -293,7 +342,7 @@ class WorkerTest < Minitest::Test
       wait_until { started.size == 2 }
       [1, 2].each { |id| @worker.choose(@worker.asking(id), LAPTOP) }
       2.times { @release << 1 }
-      wait_until { statuses.all? { |status| status.texts.last.start_with?("✅ Delivered") } }
+      wait_until { statuses.all? { |status| status.texts.last.to_s.start_with?("✅ Delivered") } }
       assert_equal 1, most
     end
   end
@@ -335,7 +384,7 @@ class WorkerTest < Minitest::Test
       add("a")
       wait_until { File.exist?(half) }
       b = add("b", TV)
-      wait_until { b.texts.last.start_with?("✅") && @worker.jobs.size == 1 }
+      wait_until { b.texts.last.to_s.start_with?("✅") && @worker.jobs.size == 1 }
       assert File.exist?(half)
       @release << 1
       wait_until { !File.exist?(half) }
@@ -362,7 +411,7 @@ class WorkerTest < Minitest::Test
       b = ask("b", 2)
       wait_until { started == %w[a] }
       [2, 1].each { |id| assert @worker.cancel(@worker.asking(id).id, by: 1) }
-      wait_until { [a, b].all? { |status| status.texts.last == "🛑 Cancelled" } }
+      wait_until { [a, b].map { |status| status.texts.last } == ["🛑 Cancelled:\na (3.0 GB)", "🛑 Cancelled:\nb (3.0 GB)"] }
       wait_until { @worker.jobs.empty? }
       assert_equal %w[a], started
     end
@@ -423,7 +472,7 @@ class WorkerTest < Minitest::Test
   def test_retry_asks_again
     start(download: ->(_) { raise OkuriPetti::TelegramDownload::Error, "gone" }) do
       a = ask("a", 1)
-      wait_until { a.texts.last.start_with?("❌") && @worker.jobs.empty? }
+      wait_until { a.texts.last.to_s.start_with?("❌") && @worker.jobs.empty? }
       @worker.retry_failed(again = FakeStatus.new(2))
       assert_match "Where should it go?", again.texts.first
     end
@@ -435,7 +484,7 @@ class WorkerTest < Minitest::Test
       wait_until { @worker.jobs.first&.at(1).to_s.start_with?("📤") }
       @worker.cancel(@worker.jobs[0][0].id, by: 1)
       assert_empty @worker.jobs # at once, for /status
-      wait_until { status.texts.last == "🛑 Cancelled\n\nThe file is kept, see /files" }
+      wait_until { status.texts.last == "🛑 Cancelled:\na.mkv (3.0 GB)\n\nThe file is kept, see /files" }
       assert_equal 1, @storage.all.size
     end
   end
@@ -446,10 +495,10 @@ class WorkerTest < Minitest::Test
     send_file = ->(_path, _device) { raise OkuriPetti::Taildrop::Error, "offline" unless online }
     start(download: ->(_) { downloads += 1; @path }, send_file: send_file) do
       status = add
-      wait_until { status.texts.last.start_with?("❌") && @worker.jobs.empty? }
+      wait_until { status.texts.last.to_s.start_with?("❌") && @worker.jobs.empty? }
       online = true
       assert @worker.retry_failed(again = FakeStatus.new)
-      wait_until { again.texts.last.start_with?("✅") }
+      wait_until { again.texts.last.to_s.start_with?("✅") }
       assert_equal 1, downloads
       assert_nil @worker.retry_failed(FakeStatus.new)
     end
@@ -459,10 +508,10 @@ class WorkerTest < Minitest::Test
     works = false
     start(download: ->(_) { works ? @path : raise(OkuriPetti::TelegramDownload::Error, "gone") }) do
       status = add
-      wait_until { status.texts.last.start_with?("❌") && @worker.jobs.empty? }
+      wait_until { status.texts.last.to_s.start_with?("❌") && @worker.jobs.empty? }
       works = true
       @worker.retry_failed(again = FakeStatus.new)
-      wait_until { again.texts.last.start_with?("✅") }
+      wait_until { again.texts.last.to_s.start_with?("✅") }
     end
   end
 

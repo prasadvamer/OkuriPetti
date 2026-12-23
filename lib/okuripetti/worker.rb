@@ -25,11 +25,12 @@ module OkuriPetti
     # device: nil until the user chooses one.
     # path: where the file is, when it was downloaded before.
     # buttons: of the question for the device.
-    # step: the text of what the job does now. view: its format and values.
+    # step: the text of what the job does now, for the queue.
+    # talk: held while the question is shown or removed. answered: it is removed, for good.
     # thread: runs the job. These and cancelled are only for a running job.
     # cancelled_by: the name of the owner of the device, when it was not the sender who cancelled.
-    Job = Struct.new(:id, :file, :device, :status, :path, :buttons, :step, :view, :thread, :cancelled, :cancelled_by, keyword_init: true) do
-      def initialize(id: SecureRandom.hex(4), **) = super
+    Job = Struct.new(:id, :file, :device, :status, :path, :buttons, :step, :talk, :answered, :thread, :cancelled, :cancelled_by, keyword_init: true) do
+      def initialize(id: SecureRandom.hex(4), talk: Mutex.new, **) = super
 
       # The chat with the bot has the same id as its user.
       def sender = status.chat_id
@@ -112,22 +113,16 @@ module OkuriPetti
 
     # Sets the device of a job that has none. Returns nil when the job has ended.
     def choose(job, device)
-      place = @lock.synchronize do
+      chosen = @lock.synchronize do
         next if job.device
 
-        place = if @downloads.waiting.include?(job) then :waiting
-                elsif @downloads.running.include?(job) && !@kept.include?(job.status.message_id) then :running
-                end
-        job.device = device if place
-        place
+        waits = @downloads.waiting.include?(job)
+        runs = @downloads.running.include?(job) && !@kept.include?(job.status.message_id)
+        job.device = device if waits || runs
       end
-      # The new text also takes the buttons away.
-      case place
-      when :waiting then announce(job, @downloads)
-      when :running then show(job, job.view[0], **job.view[1]) if job.view
-      end
+      remove_question(job) if chosen
       dispatch # the device decides what a job waits for
-      place && job
+      chosen && job
     end
 
     # Stops a running or waiting job. Returns nil when there is no such job, and :refused when
@@ -149,7 +144,7 @@ module OkuriPetti
         found
       end
       dispatch
-      job&.status&.finish(cancelled_text(job))
+      finish(job, cancelled_text(job)) if job
       job
     end
 
@@ -166,14 +161,14 @@ module OkuriPetti
       [Thread.new { loop { sleep(60) && sweep } }]
     end
 
-    # One job. An error never names the file or the link, because it stays in the chat for a while.
+    # One job.
     def run(job)
       path = nil
       source = job.file # for another try: the check can change a link
       Thread.handle_interrupt(Cancelled => :never) do
         path = job.path if job.path && File.exist?(job.path)
         # Only the other lane may download.
-        raise Failed, Formats.text("failed", error: Formats.error(:not_kept)) if path.nil? && (job.path || job.file.is_a?(Storage::Kept))
+        raise failure("failed", job.file, Formats.error(:not_kept)) if path.nil? && (job.path || job.file.is_a?(Storage::Kept))
 
         file = path ? job.file : check(job)
         path ||= fetch(file, job)
@@ -181,41 +176,41 @@ module OkuriPetti
       end
     rescue Cancelled
       @logger.info("Cancelled")
-      job.status.finish(cancelled_text(job, kept: path))
+      finish(job, cancelled_text(job, kept: path))
     rescue Failed => e
       @logger.error(e.message.lines.first.chomp)
       failed(job, source, path)
-      job.status.finish(e.message)
+      finish(job, e.message)
     rescue StandardError => e
       @logger.error("#{e.class} in #{e.backtrace&.first}")
       failed(job, source, path)
-      job.status.finish(Formats.text("failed", error: Formats.error(:unexpected)))
+      finish(job, failure("failed", job.file, Formats.error(:unexpected)).message)
     end
 
     private
 
     def lanes = [@downloads, @deliveries]
 
-    # The sender did not do it when there is a name, so it also tells which file it was.
     def cancelled_text(job, kept: false)
-      return Formats.text(kept ? "cancelled_file_kept" : "cancelled") unless job.cancelled_by
-
-      Formats.text(kept ? "cancelled_by_file_kept" : "cancelled_by", owner: job.cancelled_by, title: Disk.title(job.file))
+      Formats.text(kept ? "ended.cancelled_file_kept" : "ended.cancelled", owner: job.cancelled_by, title: Disk.title(job.file))
     end
+
+    # The error to raise. key: below "ended" in the formats. The first line goes into the log, so the name of the
+    # file is not in it.
+    def failure(key, file, error, **values) = Failed.new(Formats.text("ended.#{key}", title: file && Disk.title(file), error: error, **values))
 
     def enqueue(job)
       lane = job.path ? @deliveries : @downloads
-      announce(job, lane)
+      job.device ? remove_question(job) : announce(job, lane)
       @lock.synchronize { lane.waiting << job }
       dispatch
       job
     end
 
-    # Shows a waiting job, and how many are before it.
+    # Asks for the device of a waiting job, and shows how many are before it.
     def announce(job, lane)
       ahead = @lock.synchronize { lane.ahead(job) }
-      values = { title: Disk.title(job.file), count: (ahead if ahead.positive?), s: ("s" if ahead > 1).to_s }
-      write(job, job.device ? "waiting_for_device" : "new_file", device: job.device&.title, **values)
+      ask(job, "new_file", title: Disk.title(job.file), count: (ahead if ahead.positive?), s: ("s" if ahead > 1).to_s)
     end
 
     # Starts every job that has nothing to wait for.
@@ -285,17 +280,34 @@ module OkuriPetti
 
     # key: of the format.
     def show(job, key, **values)
-      job.view = [key, values]
       job.step = Formats.text(key, **values, question: nil)
-      write(job, key, **values)
+      ask(job, key, **values)
     end
 
-    # Asks for the device as long as there is none.
-    def write(job, key, **values)
-      asks = job.device.nil?
-      buttons = job.buttons if asks
-      text = Formats.text(key, **values, question: (Formats.text("question") if asks))
-      job.status.show(Keyboard.widen(text, buttons), buttons: buttons)
+    # Asks for the device as long as there is none. After that, only the queue shows the job.
+    def ask(job, key, **values)
+      job.talk.synchronize do
+        next if job.device
+
+        text = Formats.text(key, **values, question: Formats.text("question"))
+        job.status.show(Keyboard.widen(text, job.buttons), buttons: job.buttons)
+      end
+    end
+
+    # Only once, because later the message is the one that tells how the job ended.
+    def remove_question(job)
+      job.talk.synchronize do
+        next if job.answered
+
+        job.answered = true
+        job.status.start_over
+      end
+    end
+
+    # Tells how the job ended: in place of the question, or in a new message when there is a device.
+    def finish(job, text, **options)
+      remove_question(job) if job.device
+      job.status.finish(text, **options)
     end
 
     def check(job)
@@ -305,7 +317,7 @@ module OkuriPetti
       file = stoppable { @web.check(job.file) }
       job.file = file # it has a name now
     rescue WebDownload::Error => e
-      raise Failed, Formats.text("link_failed", error: e.message)
+      raise failure("link_failed", (job.file if job.file.named?), e.message)
     end
 
     # Returns the path of the staged file.
@@ -323,9 +335,9 @@ module OkuriPetti
       @logger.info("Staged in #{File.basename(File.dirname(path))}")
       path
     rescue Disk::NotEnoughSpace => e
-      raise Failed, Formats.text(@storage.all.any? ? "no_space_delete_first" : "failed", error: e.message)
+      raise failure(@storage.all.any? ? "no_space_delete_first" : "failed", file, e.message)
     rescue TelegramDownload::Error, WebDownload::Error => e
-      raise Failed, Formats.text("download_failed", percent: (progress.percent if progress.started?), error: e.message)
+      raise failure("download_failed", file, e.message, percent: (progress.percent if progress.started?))
     end
 
     def deliver(path, file, job)
@@ -342,9 +354,9 @@ module OkuriPetti
       end
       @storage.delivered(path, label)
       @logger.info("Delivered to #{job.device.id}")
-      job.status.finish(Formats.text("delivered", device: label, title: Disk.title(file)), keep: :result)
+      finish(job, Formats.text("delivered", device: label, title: Disk.title(file)), keep: :result)
     rescue Taildrop::Error => e
-      raise Failed, Formats.text("not_delivered", error: e.message)
+      raise failure("not_delivered", file, e.message)
     end
   end
 end

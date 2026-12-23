@@ -43,6 +43,20 @@ class StatusMessageTest < Minitest::Test
     assert_equal %w[1 done], calls
   end
 
+  def test_starting_over_sends_a_new_message
+    sent = []
+    api = api()
+    api.define_singleton_method(:send_message) { |**options| Struct.new(:message_id).new(50 + (sent << options).size) }
+    status = OkuriPetti::StatusMessage.new(api: api, chat_id: 1, settings: NoWaiting, logger: SILENT, silent: true)
+    status.show("a")
+    status.start_over
+    assert_equal [51], @calls
+    status.show("a")
+    assert_equal ["a", "a"], sent.map { |options| options[:text] }
+    assert_equal 52, status.message_id
+    assert(sent.all? { |options| options[:disable_notification] })
+  end
+
   def test_a_message_that_is_too_old_is_tried_once
     finish(api(refusal(400)))
     assert_equal [7, 50], @calls

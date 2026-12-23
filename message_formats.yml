@@ -15,6 +15,9 @@
 # The times and the empty lines in the lists are in settings.yaml.
 
 # ---------------------------------------------------------------- One file
+#
+# "checking", "downloading" and "sending" are also the lines of the queue, see "status" below.
+# As soon as a device is chosen, only the queue shows the file.
 
 # When: no device is chosen yet.
 question: "Where should it go?"
@@ -40,18 +43,6 @@ new_file: |
 
   [Waiting for {count} other file{s}
   ]{question}
-
-# When: a device is chosen, but the file still waits.
-#
-# 📥 For Anu's Laptop:
-# movie.mkv (4.5 GB)
-#
-# Waiting for 2 other files
-waiting_for_device: |
-  📥 For {device}:
-  {title}[
-
-  Waiting for {count} other file{s}]
 
 # When: it is the turn of the file, just before the download.
 #
@@ -111,63 +102,78 @@ delivered: |
 
 # ---------------------------------------------------------------- Ended early
 
-# When: you cancel before the download ends.
-cancelled: "🛑 Cancelled"
+# Each one tells which file it is, because it can come in a message of its own.
+ended:
+  # When: a cancel before the download ends. {owner} is only known when the owner of the device
+  # cancels what somebody else sends to it. The sender sees this.
+  #
+  # 🛑 Cancelled:
+  # movie.mkv (4.5 GB)
+  #
+  # 🛑 Cancelled by Anu:
+  # movie.mkv (4.5 GB)
+  cancelled: |
+    🛑 Cancelled[ by {owner}]:
+    {title}
 
-# When: you cancel after the download, while sending.
-cancelled_file_kept: |
-  🛑 Cancelled
+  # When: the same, but after the download, while sending.
+  cancelled_file_kept: |
+    🛑 Cancelled[ by {owner}]:
+    {title}
 
-  The file is kept, see /files
+    The file is kept, see /files
 
-# When: the owner of the device cancels what somebody else sends to it. The sender sees this.
+  # When: the download stops and other tries did not help.
+  #
+  # ❌ Download failed at 78.48%: no new data for 10 minutes
+  # movie.mkv (4.5 GB)
+  download_failed: |
+    ❌ Download failed[ at {percent}]: {error}
+    {title}
+
+  # When: the link is wrong or is not a file.
+  #
+  # ❌ Link failed: HTTP 404 Not Found
+  # movie.mkv (4.5 GB)
+  link_failed: |
+    ❌ Link failed: {error}[
+    {title}]
+
+  # When: the device did not get the file.
+  #
+  # ❌ Not delivered: Anu's Laptop is offline
+  # movie.mkv (4.5 GB)
+  #
+  # The file is kept. /retry sends it again.
+  not_delivered: |
+    ❌ Not delivered: {error}
+    {title}
+
+    The file is kept. /retry sends it again.
+
+  # When: the disk is too full, and there are kept files to delete.
+  #
+  # ❌ Not enough space: need 5.0 GB, have 3.1 GB
+  # movie.mkv (4.5 GB)
+  #
+  # Delete a kept file with /files, then send /retry
+  no_space_delete_first: |
+    ❌ {error}
+    {title}
+
+    Delete a kept file with /files, then send /retry
+
+  # When: anything else goes wrong with a file.
+  #
+  # ❌ This file is not kept any more
+  # movie.mkv (4.5 GB)
+  failed: |
+    ❌ {error}
+    {title}
+
+# When: anything else goes wrong, and it is not about one file.
 #
-# 🛑 Cancelled by Anu:
-# movie.mkv (4.5 GB)
-cancelled_by: |
-  🛑 Cancelled by {owner}:
-  {title}
-
-# When: the same, but after the download, while sending.
-cancelled_by_file_kept: |
-  🛑 Cancelled by {owner}:
-  {title}
-
-  The file is kept, see /files
-
-# When: the download stops and other tries did not help.
-#
-# ❌ Download failed at 78.48%: no new data for 10 minutes
-download_failed: "❌ Download failed[ at {percent}]: {error}"
-
-# When: the link is wrong or is not a file.
-#
-# ❌ Link failed: HTTP 404 Not Found
-link_failed: "❌ Link failed: {error}"
-
-# When: the device did not get the file.
-#
-# ❌ Not delivered: Anu's Laptop is offline
-#
-# The file is kept. /retry sends it again.
-not_delivered: |
-  ❌ Not delivered: {error}
-
-  The file is kept. /retry sends it again.
-
-# When: the disk is too full, and there are kept files to delete.
-#
-# ❌ Not enough space: need 5.0 GB, have 3.1 GB
-#
-# Delete a kept file with /files, then send /retry
-no_space_delete_first: |
-  ❌ {error}
-
-  Delete a kept file with /files, then send /retry
-
-# When: anything else goes wrong.
-#
-# ❌ This file is not kept any more
+# ❌ Tailscale does not answer
 failed: "❌ {error}"
 
 # ---------------------------------------------------------------- Commands
@@ -242,7 +248,7 @@ kept_file: |
 
   {question}
 
-# When: you send /status.
+# When: you choose a device or send /status. It stays until nothing runs or waits.
 #
 # Current Queue
 #

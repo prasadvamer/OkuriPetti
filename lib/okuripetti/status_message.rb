@@ -7,12 +7,13 @@ module OkuriPetti
 
     attr_reader :chat_id, :message_id
 
-    def initialize(api:, chat_id:, settings:, logger:, reply_to: nil, message_id: nil, pause: 3)
+    def initialize(api:, chat_id:, settings:, logger:, reply_to: nil, message_id: nil, silent: false, pause: 3)
       @api = api
       @chat_id = chat_id
       @settings = settings
       @reply_to = reply_to
       @message_id = message_id # of a message that is already there
+      @silent = silent # comes without a sound
       @logger = logger
       @pause = pause # seconds before another try
     end
@@ -28,6 +29,7 @@ module OkuriPetti
         @api.edit_message_text(message_id: @message_id, **options)
       else
         options[:reply_parameters] = { message_id: @reply_to, allow_sending_without_reply: true } if @reply_to
+        options[:disable_notification] = true if @silent
         sent = @api.send_message(**options)
         @message_id = sent.message_id
       end
@@ -60,6 +62,13 @@ module OkuriPetti
     end
 
     def remove = delete(@message_id)
+
+    # Removes the message. The next text comes in a new one.
+    def start_over
+      old = @message_id
+      @message_id = @text = nil
+      delete(old)
+    end
 
     private
 

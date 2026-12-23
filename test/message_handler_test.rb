@@ -268,7 +268,7 @@ class MessageHandlerTest < Minitest::Test
   def test_cancel
     tap("cancel")
     assert_empty @jobs
-    assert_equal "🛑 Cancelled", texts.last
+    assert_equal "🛑 Cancelled:\na.zip (5 B)", texts.last
     assert_equal [7], deleted
   end
 
@@ -479,11 +479,107 @@ class MessageHandlerTest < Minitest::Test
   def test_retry_command
     command("/retry")
     assert_equal "No 📁 File or 🔗 Link to retry now.", texts.last
-    @worker.list = [[1, 2]]
+    @worker.define_singleton_method(:retry_failed) { |_status| Job.new("11", nil, nil) } # it asks for the device again
     before = texts.size
     command("/retry")
     assert_equal before, texts.size # the job itself shows what happens
     assert_equal [7] * 2, deleted
+  end
+
+  TV = Struct.new(:title).new("TV")
+
+  # One running job, which the queue shows.
+  def running(id = "11", name: "a", device: TV)
+    [Job.new(id, OkuriPetti::IncomingFile.new(id: "x", name: name, size: 5), device), "📤 Sending to TV 1.00%:\n#{name}", nil]
+  end
+
+  # Gives every message its own id. Returns those that are in the chat: { id => text }.
+  def chat
+    shown = {}
+    @api.define_singleton_method(:send_message) do |text:, **options|
+      @calls << [:send_message, { text: text, **options }]
+      id = 100 + @calls.size
+      shown[id] = text.delete("\u200B")
+      Struct.new(:message_id).new(id)
+    end
+    @api.define_singleton_method(:edit_message_text) { |message_id:, text:, **| shown[message_id] = text.delete("\u200B") }
+    @api.define_singleton_method(:delete_message) { |message_id:, **| shown.delete(message_id) }
+    shown
+  end
+
+  def queues(shown) = shown.select { |_id, text| text.start_with?("Current Queue") }
+
+  def test_the_queue_comes_after_every_choice_of_a_device
+    path = keep("ab12cd34", "a.zip")
+    choices = {
+      "a new file or link" => -> { @worker.asking = Job.new("11", nil, nil); tap("to:tv") },
+      "after a restart" => -> { @worker.asking = nil; @handler.instance_variable_get(:@answered).clear; tap("to:tv") },
+      "/files" => -> { tap("file:ab12cd34", file: false); tap("send:ab12cd34:tv", file: false) },
+      "/retry" => -> { @worker.define_singleton_method(:retry_failed) { |_status| @list[0][0] }; command("/retry") },
+      "/status" => -> { command("/status") }
+    }
+    shown = chat
+    @worker.define_singleton_method(:choose) { |job, _device| job }
+    @worker.list = [running]
+    choices.each do |name, choice|
+      before = queues(shown).keys
+      choice.call
+      assert_equal 1, queues(shown).size, name
+      refute_equal before, queues(shown).keys, name # a new one at the bottom
+    end
+    assert_equal ["Current Queue\n\n1️⃣ 📤 Sending to TV 1.00%:\na\n\n💾 136 GB free"], queues(shown).values
+    assert(@api.calls.select { |name, options| name == :send_message && options[:text].start_with?("Current") }.all? { |_, options| options[:disable_notification] })
+    assert_equal [["a.zip", "tv"], ["a.zip", "tv", path]], @jobs
+  end
+
+  def test_the_queue_stays_until_nothing_is_left
+    @keep = 0.05
+    shown = chat
+    @worker.list = [running]
+    command("/status")
+    sleep 0.3
+    assert_equal 1, queues(shown).size
+    @worker.list = []
+    wait_until { shown.empty? }
+    @worker.list = [running]
+    command("/status")
+    assert_equal 1, queues(shown).size
+  end
+
+  def test_each_chat_has_its_own_queue
+    @handler.instance_variable_set(:@allowed_ids, [1, 2])
+    shown = chat
+    @worker.list = [running]
+    [1, 2, 1].each { |user| @handler.handle(Telegram::Bot::Types::Message.new(fields(user, text: "/status"))) }
+    assert_equal 2, queues(shown).size
+  end
+
+  def test_the_queue_comes_back_when_nobody_answers_the_cancel_question
+    shown = chat
+    @worker.list = [running]
+    command("/status")
+    id = queues(shown).keys.first
+    ask = lambda do
+      @handler.handle(Telegram::Bot::Types::CallbackQuery.new(id: "q", chat_instance: "c", data: "ask:11", message: fields(1, message_id: id),
+                                                              from: { id: 1, is_bot: false, first_name: "A" }))
+    end
+    @keep = 0.2
+    ask.call
+    assert_match "Cancel this one?", shown[id]
+    wait_until { shown[id].start_with?("Current Queue") }
+    @worker.list = [running(name: "later")] # and it is current again
+    wait_until { shown[id].include?("later") }
+    ask.call
+    @worker.list = [] # it ends during the question
+    wait_until { shown.empty? }
+  end
+
+  def test_a_file_that_is_done_before_the_queue_opens
+    shown = chat
+    @worker.define_singleton_method(:choose) { |job, _device| job }
+    @worker.asking = Job.new("11", nil, nil)
+    tap("to:tv")
+    assert_empty shown
   end
 
   def test_yes_cancels

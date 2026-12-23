@@ -23,7 +23,7 @@ module OkuriPetti
 
     # web: checks a link before it gets into the queue.
     # background: runs a block in another thread. The tests run it at once.
-    # refresh: seconds between two updates of the /status message.
+    # refresh: seconds between two updates of the message with the queue.
     def initialize(api:, worker:, web:, devices:, taildrop:, storage:, disk:, settings:, allowed_ids:, logger:,
                    background: ->(&work) { Thread.new(&work) }, refresh: 3)
       @api = api
@@ -39,8 +39,9 @@ module OkuriPetti
       @allowed_ids = allowed_ids
       @logger = logger
       @answered = {} # questions that already got their tap
-      @menus = {} # lists with buttons that go away when nobody taps
-      @menu_lock = Mutex.new # so that an update of /status cannot replace what came after a tap
+      @menus = {} # open lists with buttons, by the id of their message
+      @queues = {} # chat => the id of its message with the queue
+      @menu_lock = Mutex.new # so that an update of the queue cannot replace what came after a tap
     end
 
     # The menu button next to the text field of Telegram.
@@ -109,7 +110,10 @@ module OkuriPetti
       when "status" then status(message)
       when "retry"
         status = own_status(message)
-        @worker.retry_failed(status) ? forget(message) : reply(message, Formats.text("retry.empty"))
+        job = @worker.retry_failed(status) or return reply(message, Formats.text("retry.empty"))
+
+        forget(message)
+        open_queue(message) if job.device
       else
         # Also removes the buttons that another program left at the bottom of the chat.
         reply(message, help, reply_markup: { remove_keyboard: true })
@@ -160,23 +164,46 @@ module OkuriPetti
     end
 
     def status(message)
-      show_queue(own_status(message))
+      show_queue(own_status(message, silent: true))
       forget(message)
     end
 
-    # In a new message, or in place of the question of a cancel button.
-    def show_queue(status)
+    # After the choice of a device: the queue is the only message that shows the transfer.
+    # message: any message of the chat.
+    def open_queue(message) = show_queue(own_status(message, silent: true), empty: false)
+
+    # In a new message, or in place of the question of a cancel button. It stays until nothing is
+    # left. A chat never has two, so an older one goes away.
+    # empty: tell when nothing runs or waits.
+    def show_queue(status, empty: true)
       if (list = queue_list(status.chat_id))
-        menu(status, *list)
+        menu(status, *list, stays: true)
+        return unless status.message_id # Telegram did not take it
+
+        replace_queue(status)
         Thread.new { keep_current(status) }
-      else
+      elsif empty
         show_empty(status, [Formats.text("status.empty"), storage_line].compact.join("\n\n"))
+      else
+        close(status)
       end
+    end
+
+    def replace_queue(status)
+      old = @menu_lock.synchronize do
+        before = @queues[status.chat_id]
+        @queues[status.chat_id] = status.message_id
+        next if before == status.message_id
+
+        @menus.delete(before)
+        before
+      end
+      status_of(status.chat_id, message_id: old).remove
     end
 
     # In place of a list that has nothing to show.
     def show_empty(status, text)
-      @menu_lock.synchronize { @menus.delete(status.message_id) }
+      forget_menu(status)
       status.finish(text, keep: :result)
     end
 
@@ -211,7 +238,7 @@ module OkuriPetti
       nil # the list matters more
     end
 
-    # Updates the /status message until it goes away or shows something else.
+    # Updates the message with the queue until it goes away or shows something else.
     def keep_current(status)
       loop do
         sleep(@refresh)
@@ -221,6 +248,8 @@ module OkuriPetti
         end
         break unless shown
         break close(status) unless text # nothing is left
+      rescue StandardError => e
+        log_unexpected(e) # and try again, because nothing else would remove the message
       end
     end
 
@@ -246,33 +275,44 @@ module OkuriPetti
 
     # Nothing stops before the user says yes. The button has the id of the job, so a late
     # tap can never stop another one.
+    # Without an answer the queue comes back.
     def confirm(status, job)
+      late = -> { show_queue(status, empty: false) }
       menu(status, Formats.text("confirm_cancel", title: Disk.title(job.file), device: job.device&.title),
            [[{ text: Formats.text("buttons.yes_cancel"), callback_data: "stop:#{job.id}" }],
-            [{ text: Formats.text("buttons.no_cancel"), callback_data: "close" }]])
+            [{ text: Formats.text("buttons.no_cancel"), callback_data: "close" }]], late: late)
     end
 
     # Shows a list with buttons, which goes away when nobody taps one.
-    def menu(status, text, buttons)
+    # late: what to do instead of that. stays: it does not go away.
+    def menu(status, text, buttons, late: -> { close(status) }, stays: false)
       @menu_lock.synchronize do
         status.show(text, buttons: buttons)
         @menus[status.message_id] = status
       end
+      return if stays
+
       Thread.new do
         sleep(@settings.keep_seconds(:list))
-        close(status) if open?(status)
+        late.call if open?(status)
       end
     end
 
     def close(status)
-      @menu_lock.synchronize { @menus.delete(status.message_id) }
+      forget_menu(status)
       status.remove
+    end
+
+    def forget_menu(status)
+      @menu_lock.synchronize do
+        @menus.delete(status.message_id)
+        @queues.delete(status.chat_id) if @queues[status.chat_id] == status.message_id
+      end
     end
 
     def menu_button(query)
       question = query.message
-      status = StatusMessage.new(api: @api, chat_id: question.chat.id, message_id: question.message_id,
-                                 settings: @settings, logger: @logger)
+      status = status_of(question.chat.id, message_id: question.message_id)
       action, id, device_id = query.data.split(":", 3)
       case action
       when "file", "send"
@@ -322,8 +362,9 @@ module OkuriPetti
       return answer(query) unless first_tap?(query)
 
       answer(query)
-      @worker.add(file, device, own_status(query.message), path: file.path) # in a message of its own
+      @worker.add(file, device, own_status(query.message), path: file.path)
       show_files(status)
+      open_queue(query.message)
     end
 
     # A quick second tap can arrive before the buttons are gone.
@@ -351,7 +392,7 @@ module OkuriPetti
       checked = @web.check(link)
       ask(status, link.with(name: checked.name, size: checked.size)) # the real address can expire
     rescue WebDownload::Error => e
-      status.finish(Formats.text("link_failed", error: e.message))
+      status.finish(Formats.text("ended.link_failed", title: nil, error: e.message))
     rescue Devices::Error => e
       status.finish(Formats.text("failed", error: e.message))
     rescue StandardError => e
@@ -366,9 +407,9 @@ module OkuriPetti
     end
 
     # A new message that is not a reply: the message of a command is deleted at once.
-    def own_status(message)
-      StatusMessage.new(api: @api, chat_id: message.chat.id, settings: @settings, logger: @logger)
-    end
+    def own_status(message, **options) = status_of(message.chat.id, **options)
+
+    def status_of(chat_id, **options) = StatusMessage.new(api: @api, chat_id: chat_id, settings: @settings, logger: @logger, **options)
 
     def forget(message) = status_for(message, message_id: message.message_id).remove
 
@@ -390,11 +431,18 @@ module OkuriPetti
       return answer(query) unless first_tap?(query)
 
       answer(query)
-      return device ? @worker.choose(job, device) : @worker.cancel(job.id, by: query.from.id) if job
+      if job
+        return @worker.cancel(job.id, by: query.from.id) unless device
+
+        return @worker.choose(job, device) && open_queue(question)
+      end
 
       # The bot was restarted and does not know the question any more.
       status = status_for(original, message_id: question.message_id)
-      device ? @worker.add(file, device, status) : status.finish(Formats.text("cancelled"))
+      return status.finish(Formats.text("ended.cancelled", owner: nil, title: Disk.title(file))) unless device
+
+      @worker.add(file, device, status)
+      open_queue(question)
     rescue Devices::Error => e
       answer(query, e.message)
     end

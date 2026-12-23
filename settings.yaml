@@ -8,7 +8,7 @@ keep_error_seconds: 10
 # "Delivered", and the answers to /start and /devices
 keep_result_seconds: 20
 
-# The lists with buttons of /files and /status, when nobody taps
+# The list with buttons of /files, and the question before a cancel, when nobody taps
 keep_list_seconds: 60
 
 # How long the downloaded files stay on the home machine, in hours. 0.5 is half an hour.
