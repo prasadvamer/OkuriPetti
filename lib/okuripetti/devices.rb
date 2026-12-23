@@ -7,8 +7,9 @@ module OkuriPetti
   class Devices
     class Error < StandardError; end
 
-    Device = Data.define(:id, :label, :tailscale_name, :owner) do
-      def initialize(owner: nil, **others) = super
+    # owner_id: the Telegram user id of the owner, or nil when it is not known.
+    Device = Data.define(:id, :label, :tailscale_name, :owner, :owner_id) do
+      def initialize(owner: nil, owner_id: nil, **others) = super
 
       # Two owners can use the same label, so the name of a device has both.
       def title = Formats.text("device_name", owner: owner, label: label)
@@ -25,10 +26,12 @@ module OkuriPetti
     # The devices of one owner come together, in the order of the file. Those without an
     # owner come last.
     def all
-      entries = YAML.safe_load_file(@path)&.fetch("devices", nil)
+      yaml = YAML.safe_load_file(@path)
+      entries = yaml&.fetch("devices", nil)
       raise Error, Formats.error(:no_devices) unless entries.is_a?(Array) && entries.any?
 
-      devices = entries.map { |entry| build(entry) }
+      owner_ids = ids(yaml["owners"])
+      devices = entries.map { |entry| build(entry, owner_ids) }
       raise Error, Formats.error(:same_id) if devices.uniq(&:id).size != devices.size
 
       groups = devices.group_by(&:owner)
@@ -41,14 +44,23 @@ module OkuriPetti
 
     private
 
-    def build(entry)
+    # { "Anu" => 123456789 }. A wrong or missing id only means that this owner cannot cancel
+    # what others send, so it is no error.
+    def ids(owners)
+      return {} unless owners.is_a?(Hash)
+
+      owners.to_h { |name, id| [name.to_s.strip, Integer(id.to_s, 10, exception: false)] }
+    end
+
+    def build(entry, owner_ids)
       raise Error, Formats.error(:bad_device) unless entry.is_a?(Hash)
 
       id, label, name, owner = entry.values_at("id", "label", "tailscale_name", "owner").map { |value| value.to_s.strip }
       raise Error, Formats.error(:bad_id, id: id.inspect) unless id.match?(ID)
       raise Error, Formats.error(:no_tailscale_name, id: id) if name.empty?
 
-      Device.new(id: id, label: label.empty? ? id : label, tailscale_name: name, owner: owner.empty? ? nil : owner)
+      Device.new(id: id, label: label.empty? ? id : label, tailscale_name: name, owner: owner.empty? ? nil : owner,
+                 owner_id: (owner_ids[owner] unless owner.empty?))
     end
   end
 end

@@ -120,6 +120,21 @@ cancelled_file_kept: |
 
   The file is kept, see /files
 
+# When: the owner of the device cancels what somebody else sends to it. The sender sees this.
+#
+# 🛑 Cancelled by Anu:
+# movie.mkv (4.5 GB)
+cancelled_by: |
+  🛑 Cancelled by {owner}:
+  {title}
+
+# When: the same, but after the download, while sending.
+cancelled_by_file_kept: |
+  🛑 Cancelled by {owner}:
+  {title}
+
+  The file is kept, see /files
+
 # When: the download stops and other tries did not help.
 #
 # ❌ Download failed at 78.48%: no new data for 10 minutes
@@ -327,6 +342,8 @@ taps:
   already_downloaded: "Already downloaded. Send it with /files."
   # When: there is nothing left to cancel.
   ended: "This one has already ended."
+  # When: you tap a cancel button for a file that somebody else sends to a device that is not yours.
+  not_allowed: "Only the sender or the owner of the device can cancel this."
   # When: you deleted a kept file.
   deleted: "Deleted"
 

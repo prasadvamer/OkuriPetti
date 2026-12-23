@@ -147,15 +147,15 @@ class WorkerTest < Minitest::Test
       assert_equal [["a", "⬇️ 0.00%:\n0 B / 3.0 GB\na"], ["b", nil], ["c", nil]], @worker.jobs.map { |job, step| [job.file.name, step] }
       assert_equal "📥 For Laptop:\nc (3.0 GB)\n\nWaiting for 2 other files", c.texts.first
 
-      assert @worker.cancel(@worker.jobs[1][0].id)
+      assert @worker.cancel(@worker.jobs[1][0].id, by: 1)
       assert_equal "🛑 Cancelled", b.texts.last
-      assert_nil @worker.cancel("unknown")
+      assert_nil @worker.cancel("unknown", by: 1)
       running = @worker.jobs[0][0].id
-      assert @worker.cancel(running)
+      assert @worker.cancel(running, by: 1)
       wait_until { a.texts.last == "🛑 Cancelled" && c.texts.last.start_with?("✅") }
       assert_equal 1, stopped
       wait_until { @worker.jobs.empty? }
-      assert_nil @worker.cancel(running)
+      assert_nil @worker.cancel(running, by: 1)
       assert_nil @worker.retry_failed(FakeStatus.new)
     end
   end
@@ -361,10 +361,62 @@ class WorkerTest < Minitest::Test
       a = ask("a", 1)
       b = ask("b", 2)
       wait_until { started == %w[a] }
-      [2, 1].each { |id| assert @worker.cancel(@worker.asking(id).id) }
+      [2, 1].each { |id| assert @worker.cancel(@worker.asking(id).id, by: 1) }
       wait_until { [a, b].all? { |status| status.texts.last == "🛑 Cancelled" } }
       wait_until { @worker.jobs.empty? }
       assert_equal %w[a], started
+    end
+  end
+
+  MINE = LAPTOP.with(owner: "Anu", owner_id: 1)
+  THEIRS = TV.with(owner: "Binu", owner_id: 2)
+
+  # Who of the users 1, 2 and 3 may cancel a file, which runs or waits behind another one.
+  def cancellers(device, sender:, waits: false)
+    [1, 2, 3].select do |user|
+      result = nil
+      start(download: ->(_file) { sleep }) do
+        add("first", device, chat: sender) if waits
+        add("a", device, chat: sender)
+        wait_until { running.size == 1 }
+        job, step = @worker.jobs.last
+        assert_equal waits, step.nil?
+        result = @worker.cancel(job.id, by: user)
+        assert_equal result != :refused, job.cancellable_by?(user)
+        assert_equal result == :refused, @worker.jobs.any? { |other,| other.equal?(job) }
+      end
+      result != :refused
+    end
+  end
+
+  def test_only_the_sender_and_the_owner_of_the_device_can_cancel
+    [false, true].each do |waits|
+      assert_equal [1], cancellers(MINE, sender: 1, waits: waits)
+      assert_equal [1, 2], cancellers(THEIRS, sender: 1, waits: waits)
+      assert_equal [1, 2], cancellers(MINE, sender: 2, waits: waits)
+      assert_equal [2], cancellers(THEIRS, sender: 2, waits: waits)
+      assert_equal [1], cancellers(THEIRS.with(owner_id: nil), sender: 1, waits: waits) # no id in devices.yaml
+      assert_equal [2], cancellers(nil, sender: 2, waits: waits) # no device yet
+    end
+  end
+
+  def test_nobody_is_no_owner
+    refute OkuriPetti::Worker::Job.new(status: FakeStatus.new, device: LAPTOP).cancellable_by?(nil)
+  end
+
+  def test_the_sender_sees_that_the_owner_of_the_device_cancelled
+    start(download: ->(_file) { sleep }) do
+      a, b = %w[a b].map { |name| add(name, THEIRS, chat: 1) }
+      wait_until { running == %w[a] }
+      @worker.jobs.map(&:first).reverse_each { |job| @worker.cancel(job.id, by: 2) }
+      wait_until { a.texts.last == "🛑 Cancelled by Binu:\na (3.0 GB)" }
+      assert_equal "🛑 Cancelled by Binu:\nb (3.0 GB)", b.texts.last
+    end
+    start(send_file: ->(_path, _device) { sleep }) do
+      status = add("a", THEIRS, chat: 1)
+      wait_until { @worker.jobs.first&.at(1).to_s.start_with?("📤") }
+      @worker.cancel(@worker.jobs[0][0].id, by: 2)
+      wait_until { status.texts.last == "🛑 Cancelled by Binu:\na (3.0 GB)\n\nThe file is kept, see /files" }
     end
   end
 
@@ -381,7 +433,7 @@ class WorkerTest < Minitest::Test
     start(send_file: ->(_path, _device) { sleep }) do
       status = add
       wait_until { @worker.jobs.first&.at(1).to_s.start_with?("📤") }
-      @worker.cancel(@worker.jobs[0][0].id)
+      @worker.cancel(@worker.jobs[0][0].id, by: 1)
       assert_empty @worker.jobs # at once, for /status
       wait_until { status.texts.last == "🛑 Cancelled\n\nThe file is kept, see /files" }
       assert_equal 1, @storage.all.size

@@ -27,10 +27,15 @@ module OkuriPetti
     # buttons: of the question for the device.
     # step: the text of what the job does now. view: its format and values.
     # thread: runs the job. These and cancelled are only for a running job.
-    Job = Struct.new(:id, :file, :device, :status, :path, :buttons, :step, :view, :thread, :cancelled, keyword_init: true) do
+    # cancelled_by: the name of the owner of the device, when it was not the sender who cancelled.
+    Job = Struct.new(:id, :file, :device, :status, :path, :buttons, :step, :view, :thread, :cancelled, :cancelled_by, keyword_init: true) do
       def initialize(id: SecureRandom.hex(4), **) = super
 
+      # The chat with the bot has the same id as its user.
       def sender = status.chat_id
+
+      # user: a Telegram user id.
+      def cancellable_by?(user) = !user.nil? && [sender, device&.owner_id].include?(user)
 
       # Must these two run one after the other? The server has only one copy of a Telegram file,
       # so two downloads of the same file would take it away from each other.
@@ -125,10 +130,15 @@ module OkuriPetti
       place && job
     end
 
-    # Stops a running or waiting job. Returns nil when there is no such job.
+    # Stops a running or waiting job. Returns nil when there is no such job, and :refused when
+    # this user may not do it. by: a Telegram user id.
     # The job itself tells the user how it ended.
-    def cancel(id)
+    def cancel(id, by:)
       job = @lock.synchronize do
+        any = lanes.flat_map { |lane| lane.running + lane.waiting }.find { |found| found.id == id }
+        return :refused unless any.nil? || any.cancellable_by?(by)
+
+        any.cancelled_by = any.device.owner if any && !any.cancelled && by != any.sender
         if (running = lanes.flat_map(&:running).find { |found| found.id == id })
           running.thread.raise(Cancelled) unless running.cancelled
           running.cancelled = true
@@ -139,7 +149,7 @@ module OkuriPetti
         found
       end
       dispatch
-      job&.status&.finish(Formats.text("cancelled"))
+      job&.status&.finish(cancelled_text(job))
       job
     end
 
@@ -171,7 +181,7 @@ module OkuriPetti
       end
     rescue Cancelled
       @logger.info("Cancelled")
-      job.status.finish(Formats.text(path ? "cancelled_file_kept" : "cancelled"))
+      job.status.finish(cancelled_text(job, kept: path))
     rescue Failed => e
       @logger.error(e.message.lines.first.chomp)
       failed(job, source, path)
@@ -185,6 +195,13 @@ module OkuriPetti
     private
 
     def lanes = [@downloads, @deliveries]
+
+    # The sender did not do it when there is a name, so it also tells which file it was.
+    def cancelled_text(job, kept: false)
+      return Formats.text(kept ? "cancelled_file_kept" : "cancelled") unless job.cancelled_by
+
+      Formats.text(kept ? "cancelled_by_file_kept" : "cancelled_by", owner: job.cancelled_by, title: Disk.title(job.file))
+    end
 
     def enqueue(job)
       lane = job.path ? @deliveries : @downloads

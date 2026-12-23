@@ -166,7 +166,7 @@ module OkuriPetti
 
     # In a new message, or in place of the question of a cancel button.
     def show_queue(status)
-      if (list = queue_list)
+      if (list = queue_list(status.chat_id))
         menu(status, *list)
         Thread.new { keep_current(status) }
       else
@@ -180,8 +180,10 @@ module OkuriPetti
       status.finish(text, keep: :result)
     end
 
-    # Returns the text and the buttons, or nil when the queue is empty.
-    def queue_list
+    # Returns the text and the buttons, or nil when the queue is empty. Everybody sees all jobs,
+    # but a cancel button only for those that they may cancel.
+    # user: who sees the list. The chat with the bot has the same id as its user.
+    def queue_list(user)
       jobs = @worker.jobs
       return if jobs.empty?
 
@@ -190,7 +192,7 @@ module OkuriPetti
                elsif job.device then Formats.text("status.waiting_for_device", number: number, device: job.device.title, title: Disk.title(job.file))
                else Formats.text("status.waiting", number: number, title: Disk.title(job.file))
                end
-        [[text, reason_line(reason, jobs)].compact.join("\n\n"), "ask:#{job.id}"]
+        [[text, reason_line(reason, jobs)].compact.join("\n\n"), ("ask:#{job.id}" if job.cancellable_by?(user))]
       end
     end
 
@@ -213,7 +215,7 @@ module OkuriPetti
     def keep_current(status)
       loop do
         sleep(@refresh)
-        text, buttons = queue_list
+        text, buttons = queue_list(status.chat_id)
         shown = @menu_lock.synchronize do
           open?(status).tap { |open| status.show(text, buttons: buttons) if open && text }
         end
@@ -226,17 +228,18 @@ module OkuriPetti
 
     # The message has the full names, and each button only the number of its line. Telegram
     # cuts and centers the text of a button, so names there are hard to read.
-    # The block gets the number, and returns the line and the data of the button.
+    # The block gets the number, and returns the line and the data of the button, or nil for no button.
     # button: the format of its text.
-    # Returns the text and the buttons.
+    # Returns the text and the buttons, which are nil when there are none.
     def numbered(items, per_row:, head:, tail: nil, button: "buttons.number")
       rows = items.first(LIST_LIMIT).each_with_index.map do |item, index|
         number = keycaps(index + 1)
         line, data = yield item, number
-        [line, { text: Formats.text(button, number: number), callback_data: data }]
+        [line, ({ text: Formats.text(button, number: number), callback_data: data } if data)]
       end
       more = Formats.text("more", count: items.size - LIST_LIMIT) if items.size > LIST_LIMIT
-      [[head, *rows.map(&:first), more, tail].compact.join("\n\n"), rows.map(&:last).each_slice(per_row).to_a]
+      buttons = rows.filter_map(&:last).each_slice(per_row).to_a
+      [[head, *rows.map(&:first), more, tail].compact.join("\n\n"), (buttons if buttons.any?)]
     end
 
     def keycaps(number) = number.digits.reverse.map { |digit| "#{digit}\uFE0F\u20E3" }.join # 1️⃣
@@ -286,10 +289,17 @@ module OkuriPetti
         answer(query) # nothing else, it is only a heading
       when "ask"
         job, = @worker.jobs.find { |found, _step| found.id == id }
+        return tapped(query, :not_allowed) if job && !job.cancellable_by?(query.from.id)
+
         job ? answer(query) : tapped(query, :ended)
         job ? confirm(status, job) : close(status)
       when "stop"
-        @worker.cancel(id) ? answer(query) : tapped(query, :ended)
+        # Checked again: the device can have changed since the question.
+        case @worker.cancel(id, by: query.from.id)
+        when nil then tapped(query, :ended)
+        when :refused then tapped(query, :not_allowed)
+        else answer(query)
+        end
         show_queue(status)
       when "close"
         answer(query)
@@ -376,10 +386,11 @@ module OkuriPetti
       device = @devices.find(query.data.delete_prefix(DEVICE)) unless query.data == CANCEL
       return tapped(query, :old_button) unless device || query.data == CANCEL
 
+      return tapped(query, :not_allowed) if job && !device && !job.cancellable_by?(query.from.id)
       return answer(query) unless first_tap?(query)
 
       answer(query)
-      return device ? @worker.choose(job, device) : @worker.cancel(job.id) if job
+      return device ? @worker.choose(job, device) : @worker.cancel(job.id, by: query.from.id) if job
 
       # The bot was restarted and does not know the question any more.
       status = status_for(original, message_id: question.message_id)

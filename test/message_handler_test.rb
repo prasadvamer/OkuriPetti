@@ -41,7 +41,12 @@ class MessageHandlerTest < Minitest::Test
     worker.define_singleton_method(:status) { @status }
     worker.define_singleton_method(:jobs) { @list || [] }
     worker.define_singleton_method(:list=) { |list| @list = list }
-    worker.define_singleton_method(:cancel) { |id| (@cancelled ||= []) << id; @list&.first }
+    worker.define_singleton_method(:cancel) do |id, by:|
+      next :refused if @list.to_a.any? { |job, *| job.is_a?(Job) && job.id == id && !job.cancellable_by?(by) }
+
+      (@cancelled ||= []) << id
+      @list&.first
+    end
     worker.define_singleton_method(:cancelled) { @cancelled }
     worker.define_singleton_method(:retry_failed) { |status| (@status = status) && @list&.first }
     @worker = worker
@@ -364,7 +369,38 @@ class MessageHandlerTest < Minitest::Test
     assert_equal 2, deleted.count(50)
   end
 
-  Job = Struct.new(:id, :file, :device)
+  # users: who may cancel it.
+  Job = Struct.new(:id, :file, :device, :users) do
+    def cancellable_by?(user) = (users || [1]).include?(user)
+  end
+
+  def test_the_queue_has_cancel_buttons_only_for_what_the_user_may_cancel
+    file = OkuriPetti::IncomingFile.new(id: "x", name: "a", size: 5)
+    tv = Struct.new(:title).new("TV")
+    @worker.list = [[Job.new("11", file, tv, [2]), "x"], [Job.new("22", file, tv, [1, 2]), nil], [Job.new("33", file, tv, [2]), nil]]
+    command("/status")
+    assert_equal 2, texts.last.scan("For TV").size # all are in the list
+    assert_equal [["2️⃣ 🛑 Cancel", "ask:22"]], buttons
+    @worker.list = [@worker.jobs[0]]
+    command("/status")
+    refute(@api.calls.reverse.find { |name, _options| name == :send_message }[1].key?(:reply_markup))
+  end
+
+  NOT_ALLOWED = "Only the sender or the owner of the device can cancel this.".freeze
+
+  def test_an_old_button_cannot_cancel_the_file_of_somebody_else
+    job = Job.new("11", OkuriPetti::IncomingFile.new(id: "x", name: "a", size: 5), nil, [2])
+    @worker.list = [[job, "x"]]
+    tap("ask:11", file: false)
+    assert_equal [NOT_ALLOWED], texts # no question
+    tap("stop:11", file: false) # a question that was still open
+    assert_includes texts, NOT_ALLOWED
+    assert_equal 2, texts.count(NOT_ALLOWED)
+    @worker.asking = job # the button on the message with the progress
+    tap("cancel", file: false)
+    assert_equal 3, texts.count(NOT_ALLOWED)
+    assert_nil @worker.cancelled
+  end
 
   def test_queue
     command("/status")

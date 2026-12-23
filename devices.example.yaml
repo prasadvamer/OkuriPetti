@@ -9,3 +9,9 @@ devices:
     label: 💻 My laptop
     owner: Anu
     tailscale_name: my-laptop
+
+# Optional: the Telegram user id of each owner, the same number as in ALLOWED_USER_IDS in .env.
+# With it, an owner can cancel what others send to their devices. The name must be the same
+# as "owner" above.
+owners:
+  Anu: 123456789

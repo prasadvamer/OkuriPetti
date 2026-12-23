@@ -52,7 +52,7 @@ All texts, icons and buttons of the bot are in `message_formats.yml`, with a sam
 | Command | What it does |
 | --- | --- |
 | `/files` | Shows the files that are still on the home machine. Tap one to send it to a device, without a new download, or to delete it. Then the list comes back. |
-| `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current. Each one has a cancel button, which asks before it stops anything and then shows the list again. A file that was already downloaded completely stays in `/files`. |
+| `/status` | Shows what is running and waiting, and the free space on the home machine, and stays current. Those that you may cancel have a cancel button, which asks before it stops anything and then shows the list again. A file that was already downloaded completely stays in `/files`. |
 | `/devices` | Shows the connected devices and their status. |
 | `/retry` | Tries your last failed one again, after a failed delivery without a new download. Forgotten when the bot restarts, but the file is still in `/files`. |
 
@@ -78,6 +78,15 @@ Open the link that it prints and log in with the same Tailscale account as the d
 ## Devices
 
 Each device in `devices.yaml` becomes a button. `tailscale_name` is the name on the Machines page. `owner` is optional: `/devices` and the buttons show the devices of one owner together, below the name of the owner. A change works at once.
+
+Everybody in `ALLOWED_USER_IDS` sees all files and the whole queue, and can delete kept files. But only the sender of a file and the owner of its device can cancel it. For that, the bot must know the Telegram user id of each owner, the same number as in `ALLOWED_USER_IDS`:
+
+```yaml
+owners:
+  Anu: 123456789
+```
+
+The name must be the same as `owner` of the devices. Without the id, only the sender can cancel. A new id counts for files whose device is chosen after the change.
 
 ### Linux laptop
 
