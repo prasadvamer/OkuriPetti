@@ -1,8 +1,0 @@
-# Copy to terraform.tfvars and fill in. Git ignores terraform.tfvars.
-# Everything else that can be changed is in variables.tf.
-
-# The lines that the Oracle console shows after adding the API key
-tenancy_ocid = "ocid1.tenancy.oc1..xxxx"
-user_ocid    = "ocid1.user.oc1..xxxx"
-fingerprint  = "12:34:56:..."
-region       = "ap-tokyo-1"

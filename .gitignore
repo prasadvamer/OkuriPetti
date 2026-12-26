@@ -10,12 +10,3 @@ devices*.yaml
 data/
 
 *.log
-
-# Terraform: keys, and the state, which contains the secrets. Commit .terraform.lock.hcl.
-terraform/credentials/
-.terraform/
-*.tfstate
-*.tfstate.*
-*.tfvars
-*.tfplan
-crash*.log
