@@ -1,6 +1,7 @@
 .env
+.env.*
 .git
 *.md
 data
-devices.yaml
+devices*.yaml
 terraform

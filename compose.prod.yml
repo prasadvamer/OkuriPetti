@@ -1,0 +1,48 @@
+# Production on your own computer, see README.md. It shares nothing with compose.yml, so both can run.
+name: prod-okuripetti
+
+services:
+  # No "ports:" on purpose: only the bot may reach it.
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    env_file: .env.prod # TELEGRAM_API_ID and TELEGRAM_API_HASH
+    environment:
+      TELEGRAM_LOCAL: "1"
+    volumes:
+      - data:/var/lib/telegram-bot-api
+    restart: unless-stopped
+
+  # Joins your Tailscale network as "prod-okuripetti". Log in once, see README.md.
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: prod-okuripetti
+    command: tailscaled --tun=userspace-networking --statedir=/var/run/tailscale/tailscale --socket=/var/run/tailscale/tailscaled.sock
+    volumes:
+      - data:/var/run/tailscale
+    restart: unless-stopped
+
+  bot:
+    build: .
+    image: prod-okuripetti-bot
+    init: true
+    env_file: .env.prod
+    environment:
+      BOT_API_URL: http://telegram-bot-api:8081
+      STAGING_DIR: /var/lib/telegram-bot-api/staging
+    volumes:
+      # The code is in the image. Only the devices come from this folder.
+      - type: bind
+        source: ./devices.prod.yaml
+        target: /app/devices.yaml
+        read_only: true
+        bind:
+          create_host_path: false # an error when the file is missing, not an empty folder
+      - data:/var/lib/telegram-bot-api # same path as in the server
+      - data:/var/run/tailscale # the socket of Tailscale
+    depends_on: [telegram-bot-api, tailscale]
+    restart: unless-stopped
+
+# One volume for everything: staging/ has the downloads, tailscale/ the login, the rest is the Bot API server's.
+volumes:
+  data:
+    name: prod-okuripetti

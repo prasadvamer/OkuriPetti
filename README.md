@@ -76,6 +76,32 @@ Open the link that it prints and log in with the same Tailscale account as the d
 - In the [admin console](https://login.tailscale.com/admin/settings/general), turn on **Send Files**.
 - On the [Machines page](https://login.tailscale.com/admin/machines), open the menu of `okuripetti` and choose **Disable key expiry**. Otherwise the login ends after some months.
 
+## Run production on your computer
+
+`compose.prod.yml` runs a second OkuriPetti next to the local one. The two share nothing.
+
+Put the production values in `.env.prod`, with the same names as in `.env`, and the devices in `devices.prod.yaml`. Git ignores both, and they are never copied into the image. The code is inside the image, so an edit changes nothing until you build again.
+
+```bash
+# Start or update
+docker compose -f compose.prod.yml up -d --build
+
+# Log in to Tailscale, once
+docker compose -f compose.prod.yml exec tailscale tailscale up --hostname=prod-okuripetti
+
+# Log of the bot
+docker compose -f compose.prod.yml logs -f bot
+
+# Stop and remove
+docker compose -f compose.prod.yml down -v
+```
+
+- Use another Telegram bot than the local one, with its own token. Two programs cannot use the same token.
+- The downloads and the Tailscale login are in one Docker volume, `prod-okuripetti`. `down` keeps it, `down -v` deletes it.
+- After a change in the code, `.env.prod`, `settings.yaml` or `message_formats.yml`, run the start command again.
+- After a change in `devices.prod.yaml`, run `docker compose -f compose.prod.yml up -d --force-recreate bot`. Without it, the bot may keep the old devices.
+- Turn off the key expiry of `prod-okuripetti` too, as described above.
+
 ## Devices
 
 Each device in `devices.yaml` becomes a button. `tailscale_name` is the name on the Machines page. `owner` is optional: `/devices` and the buttons show the devices of one owner together, below the name of the owner. A change works at once.
